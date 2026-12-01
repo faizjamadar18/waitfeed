@@ -6,9 +6,11 @@ import Image from "next/image";
  * Kept as the shipped embed (their SVG, their mark, their alt text) so the
  * asset and upvote link stay authoritative; only the framing is local — a
  * keyboard focus ring and, via `next/image` with `unoptimized`, real 250x54
- * dimensions so the hero reserves the space instead of shifting on load.
+ * dimensions so the footer reserves the space instead of shifting on load.
  * Those dimensions hold the aspect ratio only; the rendered width is fluid
  * (`clamp`), so the badge scales with the viewport instead of pinning one size.
+ * It sits above the footer copyright line, sized to stay subordinate to the
+ * brand mark and to the 10px legal row beneath it.
  */
 export function ProductHuntBadge({ className = "" }: { className?: string }) {
   return (
@@ -24,7 +26,7 @@ export function ProductHuntBadge({ className = "" }: { className?: string }) {
         width={250}
         height={54}
         unoptimized
-        className="h-auto w-[clamp(150px,18vw,210px)] max-w-full select-none"
+        className="h-auto w-[clamp(144px,16vw,176px)] max-w-full select-none"
       />
     </a>
   );

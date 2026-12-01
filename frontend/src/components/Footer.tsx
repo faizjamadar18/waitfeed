@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { motion } from "motion/react";
 import { WaitFeedBrand, GitHubIcon, LinkedInIcon } from "./Icons";
+import { ProductHuntBadge } from "./ProductHuntBadge";
 import { RELACE_EASE } from "@/lib/motion";
 
 export function Footer() {
@@ -16,7 +17,7 @@ export function Footer() {
     >
       <div className="w-full max-w-266 flex flex-col">
         {/* Footer Top Row: Logo, Links, Socials */}
-        <div className="w-full flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6 px-5 py-5">
+        <div className="w-full flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6 px-5 pt-5">
           {/* Left: Logo */}
           <Link
             href="/"
@@ -77,13 +78,15 @@ export function Footer() {
           </div>
         </div>
 
-        {/* 1px Divider Line */}
-        <div className="w-full h-px bg-[#191918]/5 mx-auto" />
-
-        {/* Footer Bottom Row: Copyright on Left, Legal on Right */}
-        <div className="w-full flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 px-5 py-5 text-[10px] text-[#191918]/60 font-parabole">
-          <div>
-            Copyright © 2026 WaitFeed
+        {/* Footer Bottom Row: Product Hunt badge above the copyright on the left,
+            legal links on the right. No divider rule — the badge is separated from
+            the logo row and the copyright by the same 32px on both sides. */}
+        <div className="w-full flex flex-col sm:flex-row items-start sm:items-end justify-between gap-8 px-5 pt-8 pb-5 text-[10px] text-[#191918]/60 font-parabole">
+          <div className="flex flex-col items-start gap-8">
+            <ProductHuntBadge />
+            <div>
+              Copyright © 2026 WaitFeed
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-4 sm:gap-6">
