@@ -94,9 +94,9 @@ describe("nextNewsMode — the toggle flips what the user is looking at", () => 
   })
 })
 
-describe("independent per-host news modes (opencode, claude, agy)", () => {
-  it("HOST_IDS declares the three supported hosts", () => {
-    expect([...HOST_IDS]).toEqual(["opencode", "claude", "agy"])
+describe("independent per-host news modes", () => {
+  it("HOST_IDS declares all supported hosts", () => {
+    expect([...HOST_IDS]).toEqual(["opencode", "claude", "agy", "codex"])
   })
 
   it("getHostNewsMode resolves host mode independently with fallback to shared newsMode", () => {
@@ -118,11 +118,13 @@ describe("independent per-host news modes (opencode, claude, agy)", () => {
         opencode: "hide",
         claude: "show",
         agy: "auto",
+        codex: "hide",
       },
     })
     const updated = setHostNewsMode(base, "opencode", "show")
     expect(getHostNewsMode(updated, "opencode")).toBe("show")
     expect(getHostNewsMode(updated, "claude")).toBe("show") // unchanged
     expect(getHostNewsMode(updated, "agy")).toBe("auto") // unchanged
+    expect(getHostNewsMode(updated, "codex")).toBe("hide")
   })
 })

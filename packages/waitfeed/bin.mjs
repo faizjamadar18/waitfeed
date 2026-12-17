@@ -4,10 +4,11 @@
  * WaitFeed CLI — onboarding wizard + removal (npx waitfeed init | remove)
  *
  * 100% local, zero-backend, keyless setup for AI coding agents.
- * Supports OpenCode, Google Antigravity (AGY), and Claude Code (extensible provider architecture).
+ * Supports OpenCode, Google Antigravity, Claude Code and Codex CLI.
  */
 
-import { execSync } from "node:child_process"
+import { detectCodex, registerCodex, removeCodex } from "./codex/install.mjs"
+import { execFileSync, execSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
@@ -179,10 +180,22 @@ function detectClaude() {
 
 // --- OpenCode Config Utilities ---
 function stripJsoncComments(text) {
+  // Match strings first so file:/// URLs and literal comment markers survive.
   return text
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/(^|[^\\:])\/\/.*$/gm, "$1")
+    .replace(/"(?:\\.|[^"\\])*"|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, token => token.startsWith('"') ? token : " ")
+    .replace(/"(?:\\.|[^"\\])*"|,(?=\s*[}\]])/g, token => token === "," ? "" : token)
     .trim()
+}
+
+async function setupSettings(path) {
+  const current = await readJsonConfig(path)
+  if (current === undefined) throw new Error("Cannot read " + path + ". File left unchanged.")
+  return current ?? {}
+}
+
+function nodeCommand(file) {
+  const path = file.replace(/\\/g, "/")
+  return "node " + (/\s/.test(path) ? '"' + path + '"' : path)
 }
 
 function resolveOpenCodeConfigPath(baseDir) {
@@ -200,22 +213,14 @@ async function registerOpenCodePlugin(customDir) {
   const configPath = resolveOpenCodeConfigPath(opencodeDir)
   await mkdir(opencodeDir, { recursive: true })
 
-  let currentConfig = {}
-  let exists = false
-
-  if (existsSync(configPath)) {
-    try {
-      const raw = await readFile(configPath, "utf8")
-      const clean = stripJsoncComments(raw)
-      if (clean) currentConfig = JSON.parse(clean)
-      exists = true
-    } catch {
-      currentConfig = {}
-    }
-  }
-
-  const plugins = Array.isArray(currentConfig.plugins) ? [...currentConfig.plugins] : []
-  const alreadyRegistered = plugins.includes("waitfeed")
+  const exists = existsSync(configPath)
+  let currentConfig = await setupSettings(configPath)
+  const plugins = currentConfig.plugins ?? []
+  if (!Array.isArray(plugins)) throw new Error("Expected a plugins list in " + configPath)
+  const alreadyRegistered = plugins.some(entry => {
+    const spec = Array.isArray(entry) ? entry[0] : entry
+    return typeof spec === "string" && (/^waitfeed(?:@|$)/.test(spec) || /^file:.*\/waitfeed\/?$/i.test(spec))
+  })
 
   if (!alreadyRegistered) {
     plugins.push("waitfeed")
@@ -241,6 +246,13 @@ async function registerAgyPlugin(customHome) {
   const distDir = join(pluginDir, "dist")
   const cliDir = join(home, ".gemini", "antigravity-cli")
   const settingsPath = join(cliDir, "settings.json")
+  const settingsExisted = existsSync(settingsPath)
+  const settings = await setupSettings(settingsPath)
+  const targetStatuslinePath = join(distDir, "statusline.mjs").replace(/\\/g, "/")
+  const desiredCommand = nodeCommand(targetStatuslinePath)
+  if (settings.statusLine && ![desiredCommand, "node " + targetStatuslinePath].includes(settings.statusLine.command)) {
+    throw new Error("Another Antigravity status line is already configured.")
+  }
 
   await mkdir(distDir, { recursive: true })
   await mkdir(cliDir, { recursive: true })
@@ -256,28 +268,11 @@ async function registerAgyPlugin(customHome) {
 
   let stagedCount = 0
   for (const { src, dest } of filesToStage) {
-    if (existsSync(src)) {
-      await copyFile(src, dest)
-      stagedCount++
-    }
+    await copyFile(src, dest)
+    stagedCount++
   }
 
   // 2. Configure statusLine in ~/.gemini/antigravity-cli/settings.json
-  let settings = {}
-  let settingsExisted = false
-  if (existsSync(settingsPath)) {
-    try {
-      const raw = await readFile(settingsPath, "utf8")
-      const clean = stripJsoncComments(raw)
-      if (clean) settings = JSON.parse(clean)
-      settingsExisted = true
-    } catch {
-      settings = {}
-    }
-  }
-
-  const targetStatuslinePath = join(distDir, "statusline.mjs").replace(/\\/g, "/")
-  const desiredCommand = `node ${targetStatuslinePath}`
   const alreadyConfigured =
     settings.statusLine &&
     typeof settings.statusLine === "object" &&
@@ -404,6 +399,8 @@ async function registerClaudePlugin(customHome) {
   const pluginDir = join(home, ".claude", "waitfeed")
   const distDir = join(pluginDir, "dist")
   const settingsPath = join(home, ".claude", "settings.json")
+  const settingsExisted = existsSync(settingsPath)
+  const settings = await setupSettings(settingsPath)
 
   await mkdir(distDir, { recursive: true })
 
@@ -416,10 +413,8 @@ async function registerClaudePlugin(customHome) {
 
   let stagedCount = 0
   for (const { src, dest } of filesToStage) {
-    if (existsSync(src)) {
-      await copyFile(src, dest)
-      stagedCount++
-    }
+    await copyFile(src, dest)
+    stagedCount++
   }
 
   // 1b. Stage the /feed pane — a Claude "mod" (a plugin whose hooks module
@@ -436,29 +431,13 @@ async function registerClaudePlugin(customHome) {
   ]
   for (const rel of modFiles) {
     const src = join(modSourceDir, ...rel)
-    if (existsSync(src)) {
-      await mkdir(join(modDestDir, ...rel.slice(0, -1)), { recursive: true })
-      await copyFile(src, join(modDestDir, ...rel))
-      stagedCount++
-    }
+    await mkdir(join(modDestDir, ...rel.slice(0, -1)), { recursive: true })
+    await copyFile(src, join(modDestDir, ...rel))
+    stagedCount++
   }
 
   // 2. Configure the SessionStart data cycle in ~/.claude/settings.json.
-  let settings = {}
-  let settingsExisted = false
-  if (existsSync(settingsPath)) {
-    try {
-      const raw = await readFile(settingsPath, "utf8")
-      const clean = stripJsoncComments(raw)
-      if (clean) settings = JSON.parse(clean)
-      settingsExisted = true
-    } catch {
-      settings = {}
-    }
-  }
-
-  const targetSchedulerPath = join(distDir, "scheduler.mjs").replace(/\\/g, "/")
-  const cycleCommand = `node ${targetSchedulerPath} --cycle`
+  const cycleCommand = nodeCommand(join(distDir, "scheduler.mjs")) + " --cycle"
 
   // The card used to live in the status line, backed by a per-session activity
   // ledger, an instant-paint flip and an Esc-interrupt watcher — all of that
@@ -718,10 +697,19 @@ async function removeClaudePlugin(customHome) {
   return { configured: true, path: settingsPath }
 }
 
-// The shared data dir — config.json, the news cache, the cycle lock.
-async function removeWaitFeedData(customDir) {
+// The shared data dir — config, SQLite database, backups and display snapshots.
+async function removeWaitFeedData(customDir, keepData = false) {
   const dir = customDir || join(homedir(), ".config", "waitfeed")
   if (!existsSync(dir)) return { removed: false, dir }
+  const helper = ["codex", "claude", "agy"]
+    .map(host => fileURLToPath(new URL("./" + host + "/dist/scheduler.mjs", import.meta.url)))
+    .find(path => existsSync(path))
+  if (helper) {
+    try {
+      execFileSync(process.execPath, [helper, "--stop", "--data-dir", dir], { timeout: 2500, windowsHide: true })
+    } catch { /* Removal also works with an older or missing daemon. */ }
+  }
+  if (keepData) return { removed: false, dir }
   await rm(dir, { recursive: true, force: true })
   return { removed: true, dir }
 }
@@ -733,11 +721,12 @@ async function saveWaitFeedUserConfig(sources, rssUrls, customDir) {
   const configPath = join(dir, "config.json")
 
   const config = {
+    dwellSeconds: 20,
+    newsMode: "auto",
+    ...await setupSettings(configPath),
     setupDone: true,
     sources,
     rssUrls,
-    dwellSeconds: 20,
-    newsMode: "auto",
   }
 
   await writeFile(configPath, JSON.stringify(config, null, 2) + "\n", "utf8")
@@ -746,7 +735,7 @@ async function saveWaitFeedUserConfig(sources, rssUrls, customDir) {
 
 // --- Shared show/hide switch (npx waitfeed show | hide | toggle) ---
 // Show/hide switch (~/.config/waitfeed/config.json). Supports setting mode globally
-// or for an independent host (opencode, claude, agy).
+// or for an independent host (opencode, claude, agy, codex).
 async function setNewsMode(mode, customDir, host) {
   const dir = customDir || join(homedir(), ".config", "waitfeed")
   const configPath = join(dir, "config.json")
@@ -763,13 +752,14 @@ async function setNewsMode(mode, customDir, host) {
   if (!config.newsModes || typeof config.newsModes !== "object") {
     config.newsModes = {}
   }
-  if (host && ["opencode", "claude", "agy"].includes(host)) {
+  if (host && ["opencode", "claude", "agy", "codex"].includes(host)) {
     config.newsModes[host] = mode
   } else {
     config.newsMode = mode
     config.newsModes.opencode = mode
     config.newsModes.claude = mode
     config.newsModes.agy = mode
+    config.newsModes.codex = mode
   }
   await mkdir(dir, { recursive: true })
   await writeFile(configPath, JSON.stringify(config, null, 2) + "\n", "utf8")
@@ -1143,7 +1133,8 @@ function renderNextSteps(selected = {}, { columns = process.stdout.columns || 80
       `${cmd("agy")}${dot}${c.dim}statusline${c.reset}${dot}${cmd("npx waitfeed show/hide/toggle")}`,
     )
   }
-  if (!selected.opencode && !selected.claude && !selected.agy) {
+  if (selected.codex) row("Codex CLI", cmd("codex") + dot + cmd("/statusline") + " · WaitFeed")
+  if (!selected.opencode && !selected.claude && !selected.agy && !selected.codex) {
     row("Setup", `${cmd("npx waitfeed init")}${c.dim} · re-run this wizard${c.reset}`)
   } else if (!selected.agy) {
     // The AGY row carries the switch; keep it discoverable without AGY too.
@@ -1165,6 +1156,8 @@ async function runInit() {
   const opencodeStatus = detectOpenCode()
   const agyStatus = detectAgy()
   const claudeStatus = detectClaude()
+  const codexStatus = detectCodex(isBinaryInPath("codex"))
+  console.log(codexStatus.installed ? "  ◆ Codex CLI: detected" : "  ◇ Codex CLI: not detected")
 
   if (opencodeStatus.installed) {
     console.log(`  ${c.green}◆${c.reset} OpenCode: ${c.white}detected${c.reset}`)
@@ -1186,8 +1179,8 @@ async function runInit() {
   console.log(`  ${c.dim}│${c.reset}`)
 
   // 2. Interactive Agent Provider Selection
-  // If neither detected, enable OpenCode, AGY, and Claude by default for user discovery.
-  const hasAnyDetected = opencodeStatus.installed || agyStatus.installed || claudeStatus.installed
+  // Show all choices even on a new machine.
+  const hasAnyDetected = opencodeStatus.installed || agyStatus.installed || claudeStatus.installed || codexStatus.installed
   const defaultOpenCode = hasAnyDetected ? opencodeStatus.installed : true
   const defaultAgy = hasAnyDetected ? agyStatus.installed : true
   const defaultClaude = hasAnyDetected ? claudeStatus.installed : true
@@ -1211,6 +1204,12 @@ async function runInit() {
       desc: "Above-prompt card + /feed pane",
       enabled: defaultClaude,
     },
+    {
+      key: "codex",
+      name: "Codex CLI",
+      desc: "Custom news status line",
+      enabled: hasAnyDetected ? codexStatus.installed : true,
+    },
   ]
 
   console.log(`  ${c.cyan}◇${c.reset} ${c.bold}Which AI coding agent(s) would you like to configure?${c.reset}`)
@@ -1230,9 +1229,10 @@ async function runInit() {
 
   // 3. Interactive Channel Selection
   console.log(`  ${c.cyan}◇${c.reset} ${c.bold}Which news channels would you like in your rotation?${c.reset}`)
+  const saved = await setupSettings(join(homedir(), ".config", "waitfeed", "config.json"))
   const sources = await promptMultiSelect({
     hint: "(Use ↑/↓ to navigate • Space to select/unselect • Enter to confirm)",
-    items: CHANNELS,
+    items: CHANNELS.map(item => ({ ...item, enabled: saved.sources?.[item.key] ?? item.enabled })),
   })
   const enabledChannelNames = CHANNELS.filter((ch) => sources[ch.key]).map((ch) => ch.name)
   console.log(
@@ -1242,9 +1242,10 @@ async function runInit() {
 
   // 4. Optional Custom RSS Feed URL
   console.log(`  ${c.cyan}◇${c.reset} ${c.bold}Add a custom RSS feed URL?${c.reset} ${c.dim}(press Enter to skip)${c.reset}`)
-  const rssUrls = await promptRss()
-  if (rssUrls.length > 0) {
-    console.log(`  ${c.green}◆${c.reset} Custom RSS added: ${c.white}${rssUrls[0]}${c.reset}`)
+  const added = await promptRss()
+  const rssUrls = [...new Set([...(Array.isArray(saved.rssUrls) ? saved.rssUrls : []), ...added])]
+  if (added.length > 0) {
+    console.log(`  ${c.green}◆${c.reset} Custom RSS added: ${c.white}${added[0]}${c.reset}`)
   } else {
     console.log(`  ${c.dim}◆ Custom RSS: skipped${c.reset}`)
   }
@@ -1254,19 +1255,23 @@ async function runInit() {
   const configPath = await saveWaitFeedUserConfig(sources, rssUrls)
   console.log(`  ${c.green}✓${c.reset} Preferences saved ${c.dim}·${c.reset} ${c.white}${configPath}${c.reset}`)
 
-  if (selectedAgents.opencode) {
-    await registerOpenCodePlugin()
-    console.log(`  ${c.green}✓${c.reset} OpenCode integration active`)
-  }
-
-  if (selectedAgents.agy) {
-    await registerAgyPlugin()
-    console.log(`  ${c.green}✓${c.reset} Google Antigravity (AGY) integration active`)
-  }
-
-  if (selectedAgents.claude) {
-    await registerClaudePlugin()
-    console.log(`  ${c.green}✓${c.reset} Claude Code integration active`)
+  const installers = { opencode: registerOpenCodePlugin, agy: registerAgyPlugin, claude: registerClaudePlugin, codex: registerCodex }
+  for (const { key, name } of agentItems) {
+    if (!selectedAgents[key]) continue
+    try {
+      const result = await installers[key]()
+      if (key !== "codex") {
+        console.log("  " + c.green + "✓" + c.reset + " " + name + " integration active")
+        continue
+      }
+      if (result.serverDisabled) console.log("  ◆ WaitFeed is disabled in Codex MCP settings.")
+      else if (!result.enabled) console.log("  ◆ Enable Custom status line in /experimental and restart Codex.")
+      else if (result.selected) console.log("  ✓ Codex CLI ready. Restart Codex to see WaitFeed.")
+      if (!result.selected) console.log("  ◆ Select WaitFeed in /statusline after restarting Codex.")
+    } catch (error) {
+      selectedAgents[key] = false
+      console.log("  ◆ " + name + " setup skipped. " + error.message)
+    }
   }
   console.log(`  ${c.dim}│${c.reset}`)
 
@@ -1279,7 +1284,7 @@ async function runInit() {
   console.log(`  ${c.dim}│  │${c.reset}    ${c.dim}full test suites without human intervention.               │${c.reset}`)
   console.log(`  ${c.dim}│  │${c.reset}    ${c.dim}> ${c.cyan}swebench.com${c.reset}${c.dim}                                             │${c.reset}`)
   console.log(`  ${c.dim}│  └───────────────────────────────────────────────────────────────┘${c.reset}`)
-  console.log(`  ${c.dim}│  ▸ Above the prompt in OpenCode / Claude Code · AGY statusline${c.reset}`)
+  console.log(`  ${c.dim}│  ▸ Above the prompt in OpenCode / Claude Code · AGY / Codex status line${c.reset}`)
 
   // 7. Next steps: one scannable row per configured host, borders aligned.
   console.log()
@@ -1311,8 +1316,9 @@ async function runRemove({ keepData = false } = {}) {
   hostResult("OpenCode", await removeOpenCodePlugin())
   hostResult("Google Antigravity (AGY)", await removeAgyPlugin())
   hostResult("Claude Code", await removeClaudePlugin())
+  hostResult("Codex CLI", await removeCodex())
 
-  const dataRes = await removeWaitFeedData()
+  const dataRes = await removeWaitFeedData(undefined, keepData)
   if (keepData) {
     console.log(`  ${c.dim}◇ Data kept (--keep-data): ${dataRes.dir}${c.reset}`)
   } else if (dataRes.removed) {
@@ -1352,13 +1358,7 @@ async function main() {
   }
 
   if (arg === "--version" || arg === "-v" || arg === "version") {
-    try {
-      const pkgPath = new URL("./package.json", import.meta.url)
-      const pkg = JSON.parse(await readFile(pkgPath, "utf8"))
-      console.log(`waitfeed v${pkg.version}`)
-    } catch {
-      console.log("waitfeed v1.3.0")
-    }
+    console.log(`waitfeed v${getPackageVersion()}`)
     return
   }
 
@@ -1372,7 +1372,7 @@ async function main() {
   // npx waitfeed hide [host] | show [host] | auto [host] | toggle [host]
   if (arg === "show" || arg === "hide" || arg === "auto" || arg === "toggle") {
     const targetHost = (process.argv[3] || "").toLowerCase()
-    const validHost = ["opencode", "claude", "agy"].includes(targetHost) ? targetHost : undefined
+    const validHost = ["opencode", "claude", "agy", "codex"].includes(targetHost) ? targetHost : undefined
     const res = arg === "toggle" ? await toggleNewsMode(undefined, validHost) : await setNewsMode(arg, undefined, validHost)
     const hostLabel = res.host ? ` (${res.host})` : ""
     console.log(`WaitFeed news card${hostLabel}: ${res.mode}`)
@@ -1388,6 +1388,9 @@ export {
   detectOpenCode,
   detectAgy,
   detectClaude,
+  detectCodex,
+  registerCodex,
+  removeCodex,
   registerOpenCodePlugin,
   registerAgyPlugin,
   registerClaudePlugin,

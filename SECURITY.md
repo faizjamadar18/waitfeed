@@ -15,7 +15,7 @@ security report and would like a private channel — do not include details.
 You can expect an initial response within a few days. Please include:
 
 - what the issue is and how it can be triggered,
-- the affected version(s) and host (OpenCode / Claude Code / Antigravity),
+- the affected version(s) and host (OpenCode / Claude Code / Antigravity / Codex CLI),
 - a minimal reproduction if you have one.
 
 ## Supported versions

@@ -10,6 +10,8 @@ import {
   detectOpenCode,
   detectAgy,
   detectClaude,
+  registerCodex,
+  removeCodex,
   stripJsoncComments,
   registerOpenCodePlugin,
   registerAgyPlugin,
@@ -30,6 +32,59 @@ import {
 
 const PKG = join(import.meta.dirname, "..", "packages", "waitfeed")
 const BIN = join(PKG, "bin.mjs")
+
+it("init detects all four hosts and preserves local plugins and preferences on repeat setup", async () => {
+  const home = await mkdtemp(join(tmpdir(), "wf init "))
+  const codex = join(home, "custom codex")
+  const config = join(home, ".config", "waitfeed", "config.json")
+  const opencode = join(home, ".config", "opencode", "opencode.jsonc")
+  const local = '{\n // local build\n "plugins": ["file:///workspace/packages/waitfeed",], "other": "/*value*/"\n}'
+  try {
+    for (const dir of [codex, ".claude", ".gemini", ".config/opencode", ".config/waitfeed"]) {
+      await mkdir(dir === codex ? dir : join(home, dir), { recursive: true })
+    }
+    await writeFile(opencode, local)
+    const prefs = { dwellSeconds: 35, newsModes: { codex: "hide" }, sources: { hn: false }, rssUrls: ["https://example.org/feed"] }
+    await writeFile(config, JSON.stringify(prefs))
+    const env = { ...process.env, USERPROFILE: home, HOME: home, CODEX_HOME: codex }
+    for (let i = 0; i < 2; i++) {
+      const result = spawnSync(process.execPath, [BIN, "init"], { env, encoding: "utf8" })
+      expect(result.status, result.stderr).toBe(0)
+      expect(result.stdout).toContain("Codex CLI ready")
+      expect(result.stdout).not.toContain("setup skipped")
+    }
+    expect(await readFile(opencode, "utf8")).toBe(local)
+    expect(JSON.parse(await readFile(config, "utf8"))).toMatchObject(prefs)
+    expect((await readFile(join(codex, "config.toml"), "utf8")).match(/\[mcp_servers\.waitfeed\]/g)).toHaveLength(1)
+    expect(await readFile(join(home, ".claude/settings.json"), "utf8")).toContain('node \\"')
+    expect(await readFile(join(home, ".gemini/antigravity-cli/settings.json"), "utf8")).toContain('node \\"')
+  } finally { await rm(home, { recursive: true, force: true }) }
+})
+
+it("adds the Codex footer once, respects other settings and reverses setup", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "wf codex "))
+  const path = join(dir, "config.toml")
+  const prior = '# my settings\n[features]\nhooks = true\n[tui]\nstatus_line = ["model"]\n'
+  try {
+    await writeFile(path, prior)
+    await registerCodex(dir)
+    await registerCodex(dir)
+    const result = await readFile(path, "utf8")
+    expect(result.match(/\[mcp_servers\.waitfeed\]/g)).toHaveLength(1)
+    expect(result).toContain('tool = "waitfeed_statusline"')
+    expect(result).toContain("tui_extensions_statusline = true")
+    expect(existsSync(join(dir, "waitfeed", "statusline.mjs"))).toBe(true)
+    await writeFile(path, result.replace("[mcp_servers.waitfeed]", "[mcp_servers.waitfeed]\nenabled = false"))
+    expect((await registerCodex(dir)).enabled).toBe(false)
+    expect((await removeCodex(dir)).configured).toBe(true)
+    expect(await readFile(path, "utf8")).toBe(prior)
+    const foreign = '[tui]\nstatus_line_provider = { server = "other", tool = "footer" }\n'
+    await writeFile(path, foreign)
+    expect((await registerCodex(dir)).selected).toBe(false)
+    await removeCodex(dir)
+    expect(await readFile(path, "utf8")).toBe(foreign)
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
 
 describe("CLI flag execution", () => {
   it("--help prints the usage with the product tagline", () => {
@@ -85,6 +140,28 @@ describe("JSONC comment stripping", () => {
 })
 
 describe("Config writers in isolated environments", () => {
+  it("leaves unreadable settings and other Antigravity status lines alone", async () => {
+    const home = await mkdtemp(join(tmpdir(), "wf-settings-"))
+    try {
+      for (const [file, register] of [
+        ["opencode.jsonc", registerOpenCodePlugin],
+        [".claude/settings.json", registerClaudePlugin],
+        [".gemini/antigravity-cli/settings.json", registerAgyPlugin],
+      ] as const) {
+        const path = join(home, file)
+        await mkdir(join(path, ".."), { recursive: true })
+        await writeFile(path, "{broken")
+        await expect(register(home)).rejects.toThrow()
+        expect(await readFile(path, "utf8")).toBe("{broken")
+      }
+      const path = join(home, ".gemini/antigravity-cli/settings.json")
+      const prior = '{"statusLine":{"command":"another-tool"}}'
+      await writeFile(path, prior)
+      await expect(registerAgyPlugin(home)).rejects.toThrow()
+      expect(await readFile(path, "utf8")).toBe(prior)
+    } finally { await rm(home, { recursive: true, force: true }) }
+  })
+
   it("saveWaitFeedUserConfig creates config.json with provided sources", async () => {
     const dir = await mkdtemp(join(tmpdir(), "waitfeed-cfg-"))
     try {
@@ -430,12 +507,12 @@ describe("the shared show/hide switch (npx waitfeed show | hide | toggle)", () =
 })
 
 describe("Removal (full teardown)", () => {
-  const spawnRemove = (home: string) =>
-    spawnSync(process.execPath, [BIN, "remove"], {
+  const spawnRemove = (home: string, ...args: string[]) =>
+    spawnSync(process.execPath, [BIN, "remove", ...args], {
       encoding: "utf8",
       // Point os.homedir() at a sandbox for the whole child process:
       // USERPROFILE governs it on Windows, HOME on unix.
-      env: { ...process.env, HOME: home, USERPROFILE: home },
+      env: { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: join(home, ".codex") },
     })
 
   it("opencode: register → remove leaves no waitfeed entry; foreign plugins survive", async () => {
@@ -711,6 +788,17 @@ describe("Removal (full teardown)", () => {
     }
   })
 
+  it("removes Codex with --keep-data without deleting shared preferences", async () => {
+    const home = await mkdtemp(join(tmpdir(), "wf-keep-"))
+    try {
+      const cfg = await saveWaitFeedUserConfig({ hn: true }, [], join(home, ".config", "waitfeed"))
+      await registerCodex(join(home, ".codex"))
+      expect(spawnRemove(home, "--keep-data").status).toBe(0)
+      expect(existsSync(join(home, ".codex", "waitfeed"))).toBe(false)
+      expect(existsSync(cfg)).toBe(true)
+    } finally { await rm(home, { recursive: true, force: true }) }
+  })
+
   it("full round-trip: register everything → CLI remove leaves zero waitfeed traces", async () => {
     const home = await mkdtemp(join(tmpdir(), "wf-roundtrip-"))
     try {
@@ -719,12 +807,14 @@ describe("Removal (full teardown)", () => {
       await registerOpenCodePlugin(join(home, ".config", "opencode"))
       await registerAgyPlugin(home)
       await registerClaudePlugin(home)
+      await registerCodex(join(home, ".codex"))
 
       const res = spawnRemove(home)
       expect(res.status).toBe(0)
       expect(res.stdout).toContain("OpenCode: integration removed")
       expect(res.stdout).toContain("Google Antigravity (AGY): integration removed")
       expect(res.stdout).toContain("Claude Code: integration removed")
+      expect(res.stdout).toContain("Codex CLI: integration removed")
 
       expect(existsSync(dataDir)).toBe(false)
       expect(existsSync(join(home, ".claude", "waitfeed"))).toBe(false)
@@ -751,7 +841,7 @@ describe("Removal (full teardown)", () => {
 
 describe("Next steps box geometry", () => {
   const visibleWidth = (line: string) => line.replace(/\x1B\[[0-9;]*m/g, "").length
-  const allHosts = { opencode: true, claude: true, agy: true }
+  const allHosts = { opencode: true, claude: true, agy: true, codex: true }
 
   it("gives every line the same width so the right border never drifts", () => {
     for (const columns of [80, 60, 40]) {
@@ -798,6 +888,7 @@ describe("Next steps box geometry", () => {
     expect(text).not.toContain("Ctrl+Click")
     expect(text).not.toContain("2.1.295")
     expect(text).toContain("agy · statusline · npx waitfeed show/hide/toggle")
+    expect(text).toContain("codex · /statusline")
   })
 
   it("still points somewhere useful when no host is configured", () => {
@@ -895,10 +986,10 @@ describe("ASCII banner colors (pure grey theme)", () => {
   })
 
   it("renders narrow terminal banner with pure grey text", () => {
-    const narrow24 = renderBanner({ isTTY: true, columns: 40, env: { COLORTERM: "truecolor" } })
+    const narrow24 = renderBanner({ version: "1.3.0", isTTY: true, columns: 40, env: { COLORTERM: "truecolor" } })
     expect(narrow24).toBe("\x1b[38;2;101;101;101mWAITFEED\x1b[0m  ·  v1.3.0")
 
-    const narrow256 = renderBanner({ isTTY: true, columns: 40, env: { COLORTERM: "" } })
+    const narrow256 = renderBanner({ version: "1.3.0", isTTY: true, columns: 40, env: { COLORTERM: "" } })
     expect(narrow256).toBe("\x1b[38;5;241mWAITFEED\x1b[0m  ·  v1.3.0")
   })
 })

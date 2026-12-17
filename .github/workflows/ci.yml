@@ -7,17 +7,17 @@ on:
 
 jobs:
   package:
-    name: Package (Node ${{ matrix.node }})
-    runs-on: ubuntu-latest
+    name: Package (Node 26, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        node: [20, 22]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.node }}
+          node-version: 26
 
       - name: Install dev harness
         run: npm ci
@@ -25,7 +25,7 @@ jobs:
       # The published package resolves its own dependency tree (exactly
       # pinned; the undici override needs --legacy-peer-deps).
       - name: Install package dependencies
-        run: npm install --legacy-peer-deps
+        run: npm ci --legacy-peer-deps
         working-directory: packages/waitfeed
 
       - name: Build adapter bundles

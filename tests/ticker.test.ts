@@ -1,6 +1,8 @@
 // Tests for WaitFeed's pure ticker helpers (feeds do real network I/O and are
 // verified by hand + tsc; the parsing/merge/format layer is what can regress).
 import { describe, expect, it } from "vitest"
+import { DEFAULT_CONFIG } from "../packages/waitfeed/core/config"
+import { rssProviderId } from "../packages/waitfeed/core/feeds"
 import {
   decodeEntities,
   dropJunk,
@@ -17,6 +19,7 @@ import {
   isJunkTitle,
   linkLabel,
   mergeItems,
+  preferredSource,
   retainMerge,
   stripHtmlTags,
   truncate,
@@ -130,6 +133,53 @@ describe("mergeItems", () => {
 })
 
 describe("retainMerge", () => {
+  it("keeps distinct subscriptions for a shared article and can display another enabled source", () => {
+    const story = item({ url: "https://example.org/article", source: "HN" })
+    const rss = ["a", "b"].map((path) =>
+      item({ url: story.url, source: "RSS", id: path, providerId: rssProviderId(`https://example.org/${path}`) }))
+    const cached = mergeItems([[story], rss])
+    const [article] = retainMerge(cached, [{ ...story, score: 99 }])
+    expect(article.sources?.map((s) => s.providerId)).toEqual(["HN", rss[0].providerId, rss[1].providerId])
+    const cfg = { ...DEFAULT_CONFIG, sources: { ...DEFAULT_CONFIG.sources, hn: false } }
+    expect(preferredSource(article, cfg)).toMatchObject({ source: "RSS", id: "a", score: undefined })
+    expect(article.score).toBe(99)
+  })
+
+  it("keeps all four upcoming stories when replacing 20 of 86 displayed stories", () => {
+    const now = Date.now()
+    const previous = Array.from({ length: 90 }, (_, i) =>
+      item({ id: String(i), url: `https://example.com/${i}`, time: now - 100 + i }),
+    )
+    const fresh = Array.from({ length: 20 }, (_, i) => item({ url: `https://new.org/${i}`, time: now + 20 - i }))
+    const history = {
+      glanced: Object.fromEntries(previous.slice(4).map((it) => [it.url, now])),
+    }
+    const kept = retainMerge(previous, fresh, { now, history })
+    expect(kept).toHaveLength(90)
+    expect(kept.slice(0, 20)).toEqual(fresh)
+    expect(kept.slice(-4).map((it) => it.id)).toEqual(["3", "2", "1", "0"])
+    expect(kept).toContain(previous[89])
+    expect(kept).not.toContain(previous[4])
+  })
+
+  it("keeps a displayed story for replay but skips it after eviction until its mark expires", () => {
+    const now = Date.now()
+    const story = item({ url: "https://example.org/played", time: now })
+    const history = { glanced: { [story.url]: now } }
+    expect(retainMerge([story], [story], { now, history })).toEqual([story])
+    const upcoming = item({ url: "https://example.org/upcoming", time: now - 100 })
+    expect(retainMerge([], [story, upcoming], { now, history })).toEqual([upcoming])
+    expect(retainMerge([], [story], { now, history })).toEqual([])
+    expect(retainMerge([], [story], { now, history: { glanced: {} } })).toEqual([story])
+  })
+
+  it("orders equal publication times by article key regardless of input order and score", () => {
+    const now = Date.now()
+    const a = item({ url: "https://example.org/a", time: now, score: 1 })
+    const b = item({ url: "https://example.org/b", time: now, score: 99 })
+    expect(retainMerge([], [b, a], { now })).toEqual([a, b])
+  })
+
   it("refreshes the same article even when the scheme and host use different case", () => {
     const previous = item({ url: "HTTPS://EXAMPLE.com/Article", time: 100 })
     const fresh = item({ url: "https://example.com/Article", time: 200 })
@@ -157,11 +207,15 @@ describe("retainMerge", () => {
     const out = retainMerge([tooOld, stillGood], fresh, { now })
     expect(out.map((it) => it.id)).toEqual(["f1", "good"])
   })
-  it("previous items with unknown time are kept (age cannot be proven)", () => {
+  it("ages undated stories by their first fetch and protects a pinned story", () => {
     const now = Date.now()
     const noTime = item({ id: "nt", url: "https://x.com/nt", time: undefined })
     const out = retainMerge([noTime], [], { now })
     expect(out.map((it) => it.id)).toEqual(["nt"])
+    const firstFetchedAt = new Map([[noTime.url, now - 37 * HOUR]])
+    expect(retainMerge([noTime], [], { now, firstFetchedAt })).toEqual([])
+    const protectedKeys = new Set([noTime.url])
+    expect(retainMerge([noTime], [item({ time: now })], { now, firstFetchedAt, protectedKeys, cap: 1 })).toEqual([noTime])
   })
   it("fresh data wins url collisions with previous items", () => {
     const now = Date.now()

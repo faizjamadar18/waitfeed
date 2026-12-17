@@ -6,18 +6,15 @@
 
 ## What runs here
 
-A single `SessionStart` hook runs one fetch → enrich → cache cycle in HEADLINE
-MODE (`node ~/.claude/waitfeed/dist/scheduler.mjs --cycle`), then exits. That
-is the whole adapter:
+The SessionStart hook runs the staged scheduler with --cycle to ask the
+local daemon for a refresh. The mod sends activity through --session and
+receives the shared headline. The daemon records each completed story once.
+Opening a link in /feed leaves playback and history alone.
 
-- It reads the same shared config (`~/.config/waitfeed/config.json`) and
-  writes the same shared cache (`~/.config/waitfeed/cache.json`) as every
-  other WaitFeed host. When OpenCode or AGY are installed too, the pipeline's
-  cycle lock serializes the hosts safely.
 - Keyless by design: the pipeline renders the headline, the feed's own
   description, and the origin link — there is no LLM call anywhere, and the
   project bans API keys.
-- Observational and fail-open: it prints nothing, always exits `0`, and a
+- The `SessionStart` hook prints nothing, always exits `0`, and a
   failed cycle never surfaces as a hook failure.
 
 The card itself is drawn by the mod (`claude-mod/`), which reads that cache
@@ -70,8 +67,8 @@ waitfeed remove`) recognises the same legacy entries.
 
 ## Development
 
-- Source: `claude/src/scheduler.ts` — the `--cycle` runner and its pipeline
-  deps. There is nothing else here: the card and the reader live in
+- Source: `claude/src/scheduler.ts` — the `--cycle` and `--mark-displayed` runner.
+  The card and the reader live in
   `claude-mod/hooks/register.js`.
 - Build: `npm run build:claude` from the repo root bundles into
   `claude/dist/scheduler.mjs` (self-contained; the staged directory needs no
@@ -80,5 +77,4 @@ waitfeed remove`) recognises the same legacy entries.
   `tests/claude-mod.test.ts` (band + pane source contract),
   `tests/cli.test.ts` (staging, pruning, idempotency).
 
-The adapter is strictly observational: it never modifies prompts, tools, or
-agent behavior, prints nothing, and every entry point exits 0.
+The adapter never modifies prompts, tools, or agent behavior.

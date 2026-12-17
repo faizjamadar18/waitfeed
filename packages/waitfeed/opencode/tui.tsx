@@ -19,22 +19,21 @@
 // channel badge + headline, dim context beneath, and origin link.
 // Zero AI calls, zero token burn, zero keys.
 //
-// The TUI never fetches feeds itself: the server-side plugin owns the
-// pipeline and writes ~/.config/waitfeed/cache.json; this side polls the
-// file. Zero keys, zero cloud, and typing is never intercepted.
-import { Show, createSignal } from "solid-js"
+// The daemon owns downloads, rotation and history. The TUI only follows it.
+import { Show, createEffect, createSignal, onCleanup } from "solid-js"
+import { randomUUID } from "node:crypto"
+import { requestFeed } from "../core/daemon-client"
 import { spawn } from "node:child_process"
 import { appendFile, readFile, stat, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { Plugin } from "@opencode/plugin/tui"
+import type { Plugin } from "@opencode/plugin/tui"
 import type { ColorInput } from "@opentui/core"
 import {
   CHANNEL_BADGES,
   CHANNEL_KEYS,
   CHANNEL_NAMES,
   DEFAULT_CONFIG,
-  channelForSource,
   getHostNewsMode,
   loadConfig,
   newsVisible,
@@ -45,19 +44,18 @@ import {
   type WaitFeedConfig,
 } from "../core/config"
 import {
+  MUTED,
+  badgeColor,
   formatAgo,
   formatMeta,
   isContextDuplicate,
   linkLabel,
 } from "../core/ticker"
 import {
-  emptyReaderState,
   groupItems,
   itemKey,
   loadReaderState,
-  markItem,
-  saveReaderState,
-  type ReaderState,
+  visibleStory,
 } from "./reader-state"
 import {
   applyTurnEnd,
@@ -69,22 +67,6 @@ import {
 import type { FeedItem } from "../core/types"
 
 const BUILD = "2026-10-29-v22-no-glanced-label"
-
-const CACHE_POLL_MS = 5_000
-/** Ticker-glance writes batch behind this debounce: one save per rotation
- * lull, never one disk write per shown card. Reads still save instantly. */
-const GLANCE_SAVE_DELAY_MS = 2_000
-/** Fixed text-grade colors — consistent across user themes. */
-const MUTED = "#7d8590"
-const BADGE_STYLE: Record<string, string> = {
-  HN: "#ff6600",
-  DEV: "#8a63f4",
-  GH: "#3fb950",
-  REDDIT: "#e36ba0",
-  "R/PROG": "#e36ba0",
-  RSS: "#d29922",
-}
-const badgeColor = (source: string): string => BADGE_STYLE[source] ?? MUTED
 
 interface CacheFile {
   items: FeedItem[]
@@ -108,7 +90,7 @@ async function debugLog(line: string): Promise<void> {
   }
 }
 
-export default Plugin.define({
+export default {
   id: "waitfeed",
   setup(context) {
     context.ui.toast.show({ message: "WaitFeed loaded", variant: "success" })
@@ -120,12 +102,10 @@ export default Plugin.define({
       try {
         return JSON.parse(await readFile(cachePath, "utf8")) as CacheFile
       } catch {
-        return null // no cache yet, or mid-write — next poll retries
+        return null // no cache yet
       }
     }
 
-    const [cache, setCache] = createSignal<CacheFile>({ items: [], fetchedAt: 0, summaries: {} })
-    const [rotation, bumpRotation] = createSignal(0)
     const [cfg, setCfg] = createSignal<WaitFeedConfig>({
       ...DEFAULT_CONFIG,
       sources: { ...DEFAULT_CONFIG.sources },
@@ -141,109 +121,20 @@ export default Plugin.define({
         ? setHostNewsMode(sanitized, "opencode", getHostNewsMode(cfg(), "opencode"))
         : sanitized
       setCfg(merged)
-      rescheduleRotate() // config may carry a custom dwellSeconds — apply live
       if (sanitized !== c) {
         void saveConfig(sanitized).catch(() => {})
       }
     })
 
-    const items = () => cache().items
+    const visible = (items: FeedItem[]): FeedItem[] =>
+      items.map((it) => visibleStory(it, cfg())).filter((it) => it !== undefined)
 
-    /** The single source of the display rule: every item matching enabled channels
-     * (RSS subscriptions always show). Filtering goes through channelForSource, so
-     * the Reddit channel's stored "R/PROG" alias answers to the same switch as its
-     * "REDDIT" badge. */
-    const visible = (): FeedItem[] => {
-      const on = new Set(CHANNEL_KEYS.filter((k) => cfg().sources[k]))
-      return items().filter((it) => {
-        if (it.source === "RSS") return true
-        const key = channelForSource(it.source)
-        return key !== undefined && on.has(key)
-      })
-    }
-
-    // --- reader memory (survives restarts; the ledger only records facts
-    // the software can prove): read = a keypress on the item, glanced = a
-    // full dwell on the ticker. Reads save at once; glance writes batch.
-    // The SEEN/UPCOMING piles are derived from here, never stored. ---
+    // Only a completed ticker display moves a story from UPCOMING to SEEN.
     const readerStatePath = join(dataDir(), "reader-state.json")
-    const [rstate, setRstate] = createSignal<ReaderState>(emptyReaderState())
-    void loadReaderState(readerStatePath).then((s) => setRstate(s))
-
-    let glanceSaveTimer: ReturnType<typeof setTimeout> | undefined
-    const persistReader = async (): Promise<void> => {
-      try {
-        await saveReaderState(readerStatePath, rstate())
-      } catch (err) {
-        void debugLog(`reader save FAILED: ${(err as Error)?.message ?? ""}`)
-      }
-    }
-
-    const markGlanced = (it: FeedItem): void => {
-      const key = itemKey(it)
-      if (rstate().glanced[key]) return
-      setRstate(markItem(rstate(), "glanced", key))
-      if (glanceSaveTimer) clearTimeout(glanceSaveTimer)
-      glanceSaveTimer = setTimeout(() => void persistReader(), GLANCE_SAVE_DELAY_MS)
-    }
-
-    const markRead = (it: FeedItem | undefined): void => {
-      if (!it) return
-      const key = itemKey(it)
-      if (rstate().read[key]) return
-      setRstate(markItem(rstate(), "read", key))
-      if (glanceSaveTimer) clearTimeout(glanceSaveTimer) // the immediate save covers the pending glance too
-      void persistReader()
-    }
-
-    /** Reader piles: SEEN (a mark of either kind exists) first, UPCOMING
-     * (still waiting in line) below — derived live, never stored. */
-    const readerGroups = () => groupItems(visible(), rstate())
-
-    /** No-repeat rotation. An unseen card is always the first choice
-     * (newest-first); cards already shown this session drift to the BACK of
-     * the line — a repeat only happens once everything currently visible has
-     * been shown once, and then it is the card shown the LONGEST time ago.
-     * The chosen card is pinned for its whole dwell, so a mid-dwell cache
-     * poll can never swap the headline mid-read. */
-    const shownAt = new Map<string, number>() // id -> presentation number
-    const shownTimestamps = new Map<string, number>() // id -> timestamp ms
-    let presentationNo = 0
-    let pinnedId: string | undefined
-
-    const current = (): FeedItem | undefined => {
-      void rotation() // subscribe: each dwell tick re-picks
-      const list = visible()
-      if (list.length === 0) {
-        pinnedId = undefined
-        return undefined
-      }
-      const present = new Set(list.map((it) => it.id))
-      for (const id of shownAt.keys()) if (!present.has(id)) shownAt.delete(id)
-      const pinned = pinnedId ? list.find((it) => it.id === pinnedId) : undefined
-      if (pinned) return pinned // one card, full dwell, never swapped mid-read
-      let chosen: FeedItem | undefined
-      const unseenIdx = list.findIndex((it) => !shownAt.has(it.id))
-      if (unseenIdx >= 0) {
-        chosen = list[unseenIdx]
-      } else {
-        // All shown at least once: least-recently-shown wins (back-of-line rule).
-        let bestId: string | undefined
-        let bestTick = Infinity
-        for (const it of list) {
-          const t = shownAt.get(it.id)
-          if (t !== undefined && t < bestTick) {
-            bestTick = t
-            bestId = it.id
-          }
-        }
-        chosen = bestId ? list.find((it) => it.id === bestId) : list[0]
-      }
-      pinnedId = chosen?.id
-      if (pinnedId && !shownTimestamps.has(pinnedId)) {
-        shownTimestamps.set(pinnedId, Date.now())
-      }
-      return chosen
+    const [playing, setPlaying] = createSignal<FeedItem>()
+    const current = () => {
+      const card = playing()
+      return card ? visibleStory(card, cfg()) : undefined
     }
 
     /** Card body: the channel/meta description. A body that just repeats the
@@ -254,57 +145,43 @@ export default Plugin.define({
       return raw
     }
 
-    // Poll the shared cache file (the server plugin owns writing it).
-    let lastItemCount = -1
-    const poll = async (): Promise<void> => {
-      const next = await readCache()
-      if (next && next.items.length > 0) {
-        setCache(next)
-        // New stories / stories while the reader is open must repaint it.
-        if (next.items.length !== lastItemCount) {
-          lastItemCount = next.items.length
-          try {
-            context.renderer.requestRender()
-          } catch {
-            // renderer request is best-effort
+    // Only one connection identity per TUI, even when switching tabs. Serialize
+    // status changes so a slow working response cannot undo a newer idle one.
+    const client = { host: "opencode" as const, id: randomUUID() }
+    let working = false
+    let closed = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let pending = Promise.resolve()
+    const report = (): void => {
+      clearTimeout(timer)
+      pending = pending.then(async () => {
+        const state = closed ? "closed" : working ? "working" : "idle"
+        let delay = 5_000
+        try {
+          const { current: card, nextAt } = await requestFeed(dataDir(), { ...client, state })
+          if (!closed && working && state === "working") {
+            setPlaying(card ?? undefined)
+            if (nextAt) delay = Math.max(100, Math.min(delay, nextAt - Date.now()))
           }
-          void debugLog(`cache poll: ${next.items.length} items (fetchedAt ${next.fetchedAt})`)
+        } catch {
+          // Keep the last card pinned offline. Never advance the shared queue locally.
+          if (!closed && working && !current()) {
+            const cache = await readCache()
+            if (!closed && working && cache?.items) setPlaying(visible(cache.items)[0])
+          }
         }
-      }
+        if (!closed && working && state === "working") {
+          clearTimeout(timer)
+          timer = setTimeout(report, delay)
+        }
+      })
     }
-    void poll()
-    const pollTimer = setInterval(() => void poll(), CACHE_POLL_MS)
-
-    /** The single rotation tick, kept out of setInterval because the dwell
-     * comes from the user config and can change on load. The card that just
-     * finished its dwell is the pinned one; it is marked shown the moment its
-     * dwell ends, so the next dwell picks the never-repeat order. */
-    const rotationTick = (): void => {
-      const shownId = pinnedId
-      if (shownId) {
-        shownAt.set(shownId, ++presentationNo)
-        shownTimestamps.set(shownId, Date.now())
-        // A full dwell on screen is a glance — recorded so the reader's SEEN
-        // pile stays honest after a restart. Rotation behavior itself is
-        // untouched: same tick, same marks, no gating added.
-        const glanced = visible().find((it) => it.id === shownId)
-        if (glanced) markGlanced(glanced)
-      }
-      pinnedId = undefined
-      bumpRotation((n) => n + 1)
+    const reportVisibility = (active: boolean): void => {
+      if (closed || active === working) return
+      working = active
+      if (!active) setPlaying(undefined)
+      report()
     }
-
-    /** Card dwell: a full card (headline + story + link) reads in ~15-25s,
-     * so the default dwell is 20s — the knob `dwellSeconds` in config.json
-     * sets it (5-120, clamped on load). Rotating faster than the read is
-     * the mid-read pop-up bug. */
-    const dwellMs = (): number => cfg().dwellSeconds * 1000
-    let rotateTimer: ReturnType<typeof setInterval> | undefined
-    const rescheduleRotate = (): void => {
-      if (rotateTimer) clearInterval(rotateTimer)
-      rotateTimer = setInterval(rotationTick, dwellMs())
-    }
-    rescheduleRotate()
 
     let lastSessionID: string | undefined
 
@@ -478,7 +355,12 @@ export default Plugin.define({
         const mode = () => getHostNewsMode(cfg(), "opencode")
         const show = () =>
           isExecuting(sid()) && !isSessionDismissed(sid()) && newsVisible(mode(), busy(), waiting())
-        void debugLog(`slot A render: sid=${props.sessionID} idx=${rotation()} mode=${mode()}`)
+        createEffect(() => {
+          if (sid() === getActiveSessionID()) reportVisibility(show() && !waiting())
+        })
+        onCleanup(() => {
+          if (sid() === lastSessionID) reportVisibility(false)
+        })
         return (
           <Show when={!waiting() && show()}>
             <Show when={current()}>
@@ -637,8 +519,7 @@ export default Plugin.define({
     // host provides the search bar, scrolling and description text. On top
     // of it: the [Sources] row (opens a second popup where selecting a
     // source flips it — no keys), and two section rows, SEEN and UPCOMING,
-    // filled from the reader ledger. Choosing a headline opens its link and
-    // records the read; pressing nothing else ever intercepts the keys. ---
+    // filled from the display history. Choosing a headline opens its link.
     const openFeedToggleMenu = async (): Promise<void> => {
       const toggleOptions: { title: string; value: string; description: string }[] = CHANNEL_KEYS.map((key) => {
         const isEnabled = cfg().sources[key]
@@ -687,40 +568,37 @@ export default Plugin.define({
 
     const openNewsDialog = async (): Promise<void> => {
       void debugLog("open /feed dialog")
-      const currentItems = visible()
-      if (currentItems.length === 0) {
+      // Read a fresh snapshot even when this TUI is idle and another is playing.
+      const live = await requestFeed(dataDir(), { ...client, state: "refresh" })
+        .then(({ current }) => current ? visibleStory(current, cfg()) : undefined)
+        .catch(() => current())
+      const saved = await loadReaderState(readerStatePath)
+      const items = (await readCache())?.items ?? []
+      const currentItems = visible(items)
+      if (!live && currentItems.length === 0) {
         context.ui.toast.show({
           message:
-            items().length === 0
+            items.length === 0
               ? "WaitFeed: waiting for first feed fetch…"
               : "WaitFeed: writing digests — check back in a few seconds",
           variant: "info",
         })
         return
       }
-      const g = readerGroups()
+      const g = groupItems(currentItems.filter(it => !live || itemKey(it) !== itemKey(live)), saved)
 
       /** One popup row per item: badge + title, the native description text
-       * (body only — the link opens on Enter), and an honest footer — your
-       * own read time when it exists, then score and age.
+       * (body only — the link opens on Enter), then score and age.
        * `category` makes the host draw a real bold section header with a
        * spacing line above the group — no fake rows needed. */
       type NewsOption = { title: string; value: string; description?: string; footer?: string; category?: string }
       const optionFor = (it: FeedItem): NewsOption => {
-        const key = itemKey(it)
-        const state = rstate()
         const score =
           typeof it.score === "number" && it.score > 0
             ? `▲ ${it.score > 999 ? `${(it.score / 1000).toFixed(1)}k` : it.score}`
             : ""
         const ago = it.time ? formatAgo(it.time) : ""
-        // Row footer = score + age only. The auto "glanced" label was
-        // bookkeeping — printing it on every row ate headline width; the
-        // ledger keeps deciding the SEEN/UPCOMING piles. A row you OPENED
-        // yourself still shows its read time.
-        const readAt = state.read[key]
-        const when = readAt ? `read ${formatAgo(readAt)}` : ""
-        const footer = [when, score, ago].filter(Boolean).join(" · ")
+        const footer = [score, ago].filter(Boolean).join(" · ")
         return {
           title: `[${it.source}] ${it.title}`,
           value: it.url,
@@ -744,6 +622,7 @@ export default Plugin.define({
         const seenCategory = `SEEN — already brought to you (${g.seen.length})`
         for (const it of g.seen) options.push({ ...optionFor(it), category: seenCategory })
       }
+      if (live) options.push({ ...optionFor(live), category: "NOW PLAYING" })
       if (g.upcoming.length > 0) {
         const upcomingCategory = `UPCOMING — new to you (${g.upcoming.length})`
         for (const it of g.upcoming) options.push({ ...optionFor(it), category: upcomingCategory })
@@ -779,7 +658,6 @@ export default Plugin.define({
         await openFeedToggleMenu()
       } else if (chosen.length > 0) {
         openUrl(chosen)
-        markRead(currentItems.find((it) => it.url === chosen)) // opening it is proof the user chose to read it
       }
     }
 
@@ -847,9 +725,8 @@ export default Plugin.define({
     }))
 
     return () => {
-      clearInterval(pollTimer)
-      if (rotateTimer) clearInterval(rotateTimer)
-      if (glanceSaveTimer) clearTimeout(glanceSaveTimer)
+      closed = true
+      report()
     }
   },
-})
+} satisfies Plugin.Definition

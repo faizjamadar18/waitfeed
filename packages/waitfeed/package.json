@@ -1,13 +1,14 @@
 {
   "name": "waitfeed",
-  "version": "1.3.0",
-  "description": "While your AI coding agent works: a slim news ticker above the input box (OpenCode, Claude Code) or in the statusline (Antigravity). No ads, no keys, no server.",
+  "version": "2.0.0",
+  "description": "A local news ticker for OpenCode, Claude Code, Antigravity and Codex CLI. No ads or API keys.",
   "keywords": [
     "opencode",
     "opencode-plugin",
     "antigravity",
     "agy",
     "claude-code",
+    "codex-cli",
     "news",
     "ticker",
     "reader",
@@ -28,7 +29,7 @@
     "url": "https://github.com/faizjamadar18/waitfeed/issues"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=26"
   },
   "type": "module",
   "main": "./opencode/index.ts",
@@ -44,18 +45,22 @@
     "opencode/",
     "core/",
     "agy/",
+    "codex/",
     "claude/",
     "claude-mod/",
     "tsconfig.json",
     "LICENSE",
     "README.md"
   ],
+  "devDependencies": {
+    "@opencode/plugin": "2.6.3"
+  },
   "dependencies": {
-    "@opencode/plugin": "2.0.32",
-    "@opentui/core": "0.6.6",
-    "@opentui/solid": "0.6.6",
+    "@opentui/core": "0.9.18",
+    "@opentui/solid": "0.9.18",
     "rss-parser": "3.13.0",
-    "solid-js": "1.9.17"
+    "smol-toml": "1.9.1",
+    "solid-js": "1.9.19"
   },
   "overrides": {
     "undici": "6.29.1"

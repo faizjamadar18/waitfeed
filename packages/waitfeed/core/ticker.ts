@@ -1,7 +1,21 @@
 // WaitFeed ticker helpers — pure functions, fully unit-tested, no I/O.
-import type { FeedItem } from "./types"
+import { channelForSource, type WaitFeedConfig } from "./config"
+import type { FeedItem, FeedSource } from "./types"
+import type { ReaderState } from "./reader-state"
 import { itemKey } from "./item-key"
 export type { FeedItem }
+
+// OpenCode and Codex use the terminal foreground for headlines.
+export const MUTED = "#7d8590"
+const BADGE_STYLE: Record<string, string> = {
+  HN: "#ff6600",
+  DEV: "#8a63f4",
+  GH: "#3fb950",
+  REDDIT: "#e36ba0",
+  "R/PROG": "#e36ba0",
+  RSS: "#d29922",
+}
+export const badgeColor = (source: string): string => BADGE_STYLE[source] ?? MUTED
 
 const MIN = 60_000
 const HOUR = 3_600_000
@@ -414,29 +428,65 @@ export function truncate(s: string, max: number): string {
   return one.length <= max ? one : `${one.slice(0, max - 1)}…`
 }
 
+export function articleSources(it: FeedItem): FeedSource[] {
+  const { providerId = it.source, source, id, score } = it
+  return it.sources ?? [{ providerId, source, id, score }]
+}
+
+/** Pick the first enabled provider when the same article has several badges.
+ * The host's normal visibility check hides it if none is enabled. */
+export function preferredSource(it: FeedItem, cfg: WaitFeedConfig): FeedItem {
+  const match = it.sources?.find(({ source }) => {
+    const channel = channelForSource(source)
+    return source === "RSS" || (channel !== undefined && cfg.sources[channel])
+  })
+  return match ? { ...it, ...match, score: match.score } : it
+}
+
+/** Keep the first (fresh) copy, carrying over other providers of this URL. */
+function collectArticle(byKey: Map<string, FeedItem>, it: FeedItem): void {
+  const key = itemKey(it)
+  const first = byKey.get(key)
+  if (!first) {
+    byKey.set(key, it)
+    return
+  }
+  const sources = [...articleSources(first)]
+  for (const candidate of articleSources(it)) {
+    if (!sources.some((s) => s.providerId === candidate.providerId)) sources.push(candidate)
+  }
+  if (sources.length > 1) byKey.set(key, { ...first, sources })
+}
+
+/** Match the database's publication time and article key order. */
+function newest(a: FeedItem, b: FeedItem): number {
+  const byTime = (b.time ?? 0) - (a.time ?? 0)
+  if (byTime) return byTime
+  const left = itemKey(a)
+  const right = itemKey(b)
+  return left < right ? -1 : left > right ? 1 : 0
+}
+
 /** Merge channel groups, dedupe by URL/id, newest first, capped. */
 export function mergeItems(groups: FeedItem[][], cap = 30): FeedItem[] {
-  const seen = new Set<string>()
-  const out: FeedItem[] = []
-  for (const group of groups) {
-    for (const it of group) {
-      const key = itemKey(it)
-      if (seen.has(key)) continue
-      seen.add(key)
-      out.push(it)
-    }
-  }
-  out.sort((a, b) => (b.time ?? 0) - (a.time ?? 0))
-  return out.slice(0, cap)
+  const byKey = new Map<string, FeedItem>()
+  for (const group of groups) for (const it of group) collectArticle(byKey, it)
+  return [...byKey.values()].sort(newest).slice(0, cap)
 }
 
 export interface RetainOptions {
   /** How long previous items stay eligible, epoch ms (defaults to 36h). */
-  ttlMs?: number
+  ttlMs?: number | ((item: FeedItem) => number)
   /** Final list cap (defaults to 90 — the cycle's CACHE_ITEMS). */
   cap?: number
   /** Timestamp the retention age is measured against (tests inject a fixed one). */
   now?: number
+  /** Prefer upcoming stories over those the reader has already seen. */
+  history?: ReaderState
+  /** Undated feeds can still expire once the database records their age. */
+  firstFetchedAt?: ReadonlyMap<string, number>
+  /** Keep pinned cards eligible through refresh. */
+  protectedKeys?: ReadonlySet<string>
 }
 
 /**
@@ -444,21 +494,38 @@ export interface RetainOptions {
  * it. A single failed channel must never empty the ticker: previous items
  * survive until they age past the retention window, and their stories stay
  * attached (the cache's summaries are keyed by the same url). Fresh data
- * wins url collisions; the result is newest-first and capped. Items without
- * a known time cannot be proven old, so they survive the window.
+ * wins url collisions; the result is newest-first and capped.
  */
 export function retainMerge(previous: FeedItem[], fresh: FeedItem[], opts: RetainOptions = {}): FeedItem[] {
   const ttlMs = opts.ttlMs ?? 36 * HOUR
   const cap = opts.cap ?? 90
   const now = opts.now ?? Date.now()
   const byKey = new Map<string, FeedItem>()
-  for (const it of fresh) byKey.set(itemKey(it), it) // fresh wins
-  for (const it of previous) {
-    if (typeof it.time === "number" && now - it.time > ttlMs) continue // expired
+  // A recent mark outlives an evicted article. Still refresh stories that
+  // remain in the cache, since /feed needs them for replay.
+  const cached = new Set(previous.map(itemKey))
+  for (const it of fresh) {
     const key = itemKey(it)
-    if (!byKey.has(key)) byKey.set(key, it)
+    if (opts.history?.glanced[key] && !cached.has(key) && !opts.protectedKeys?.has(key)) continue
+    collectArticle(byKey, it)
   }
-  return [...byKey.values()].sort((a, b) => (b.time ?? 0) - (a.time ?? 0)).slice(0, cap)
+  for (const it of previous) {
+    const key = itemKey(it)
+    const timestamp = Number.isFinite(it.time) ? it.time : opts.firstFetchedAt?.get(key)
+    const lifetime = typeof ttlMs === "function" ? ttlMs(it) : ttlMs
+    if (timestamp !== undefined && now - timestamp > lifetime && !opts.protectedKeys?.has(key)) continue
+    collectArticle(byKey, it)
+  }
+  const items = [...byKey.values()].sort(newest)
+  if (items.length <= cap || (!opts.history && !opts.protectedKeys)) return items.slice(0, cap)
+  const priority = (it: FeedItem): number => {
+    const key = itemKey(it)
+    if (opts.protectedKeys?.has(key)) return -1
+    if (opts.history?.glanced[key]) return 1
+    return 0
+  }
+  // Sort by eviction priority only for choosing survivors, never for display.
+  return items.sort((a, b) => priority(a) - priority(b)).slice(0, cap).sort(newest)
 }
 
 /** Parts of one headline, so the UI can color the badge and dim the age. */

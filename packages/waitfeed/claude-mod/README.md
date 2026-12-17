@@ -2,7 +2,7 @@
 
 > While your Claude Code agent works: the rotating news card in the band
 > above the prompt; `/feed` opens a pane of pressable headlines — a press
-> opens the link and marks the row read. Keyless, local, observational.
+> opens the link. Keyless, local, observational.
 
 This directory is a Claude Code **mod**: a plugin whose hooks module draws
 in the interface. `npx waitfeed init` stages it into
@@ -17,7 +17,7 @@ survive.
 | Render site | What |
 | --- | --- |
 | `AbovePrompt` band | The dwell-correct rotating card — badge, headline, `▲ score · age`, description — **only while the agent executes** (`e.props.isWorking`), unless the user's shared `newsMode` hides it. Idle it draws nothing (`next(e)`) — the shared quiet-at-idle rule; `hide` keeps the card off even mid-run, and nothing pins it on at idle. |
-| `/feed` pane | Opened by the `feed` command (`immediate: true` lets it open mid-turn; `focus: true` + `closeOnEscape: true`). A dim hint bar leads it — `↑/↓ move · Enter open · Esc close` — and it opens with the **first UPCOMING row focused** (the docs' focus prop, set only there; the VS Code extension draws as without). One **single line per headline** (`[src] Title · ▲ score · 2h  read 3m` — the description stays in the cache); `UPCOMING — new to you` first, then `SEEN — already brought to you`. Pressing a row opens the link and marks it read: Windows via `rundll32 url.dll,FileProtocolHandler` (single program, args verbatim) with `start /c` as the fallback; macOS `open` → Linux `xdg-open`. |
+| `/feed` pane | Opened by the `feed` command (`immediate: true` lets it open mid-turn; `focus: true` + `closeOnEscape: true`). A dim hint bar leads it — `↑/↓ move · Enter open · Esc close` — and it opens with the **first UPCOMING row focused** (the docs' focus prop, falls back to NOW PLAYING when no stories are upcoming; the VS Code extension draws as without). One **single line per headline** (`[src] Title · ▲ score · 2h` — the description stays in the cache); `NOW PLAYING, then UPCOMING — new to you` then `SEEN — already brought to you`. Pressing a row opens the link: Windows via `rundll32 url.dll,FileProtocolHandler` (single program, args verbatim) with `start /c` as the fallback; macOS `open` → Linux `xdg-open`. |
 
 Both sites render FROM the shared data; nothing here fetches.
 
@@ -64,7 +64,7 @@ way round. Built on the mods events in the build's type declarations
 - **The wheel** inside the pane moves the cursor too — this reader has no
   content scrolling; "moves summed in flight" break to at most one step
   per event burst.
-- **Enter** opens the focused row's link and marks it read; **Esc** closes
+- **Enter** opens the focused row's link; **Esc** closes
   the pane. **Tab** also walks rows, and mouse clicks work in fullscreen
   rendering — all host-native.
 - **PageUp / PageDown / Home / End keep scrolling the window** — the one
@@ -81,21 +81,16 @@ window") and re-expressed as cursor moves.
 
 ## Data rules (host parity)
 
-- The card and the pane read `~/.config/waitfeed/cache.json` — the same
-  fetch → enrich → junk-drop → cache pipeline the OpenCode plugin and the AGY
-  statusline scheduler run. The band's 20 s dwell timer re-reads the file
-  and advances the card; `$.ui.invalidate('ui.render')` asks for redraws.
-- The seen ledger is the SHARED `~/.config/waitfeed/reader-state.json`
-  (`{ read, glanced }`, key = `url || id`, trimmed + lowercased; marks age
-  out at 36 h with the cache window). One mark of either kind puts an item
-  in SEEN, so the piles match across hosts.
-- Honesty of marks: `read` = you pressed the row (its time is the row's
-  only label); `glanced` = a dwell on a ticker — written by hosts that
-  record it, never claimed by a press here.
-- `$.fs.write` is not atomic (mods docs). The OpenCode TUI owns the atomic
-  write path; this mod re-reads the ledger immediately before writing —
-  the docs' own advice for values several sessions change — so a
-  concurrent mark survives and a race loses at most one mark.
+- The mod reports whether Claude is working through the staged Node helper.
+  The daemon chooses the current card. While busy, the mod checks back every
+  five seconds or at the next card change, whichever comes first.
+- The reader separates NOW PLAYING, UPCOMING and SEEN. It reads the shared
+  `~/.config/waitfeed/cache.json` for saved stories.
+- The mod reads the shared `~/.config/waitfeed/reader-state.json` snapshot.
+  A full display marks a story as seen for seven days. For web addresses,
+  only the scheme and host ignore case.
+- The daemon saves display history in SQLite and refreshes the snapshot.
+  Opening a link leaves history alone.
 
 ## Version gate
 

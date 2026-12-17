@@ -1,14 +1,4 @@
-// Reader tests — the /news panel's own memory: what has already been
-// brought to the user (seen) vs what is still waiting in line (upcoming).
-//
-// The contract defined here:
-//   1. Reader-state helpers: immutable marks, honest grouping (seen = a mark
-//      exists), 36h pruning matched to the cache's retention window.
-//   2. Persistence: atomic save, corrupt/missing files fall back to an empty
-//      ledger, no tmp litter left behind.
-//   3. The TUI wires it: /news opens the panel, x marks read, 1-4 switch
-//      sources, ticker dwell-ends record a glance, the done line counts
-//      what is still upcoming.
+// /feed groups stories by completed displays. Opening a link does not move it.
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -21,7 +11,9 @@ import {
   markItem,
   pruneState,
   saveReaderState,
+  visibleStory,
 } from "../packages/waitfeed/opencode/reader-state"
+import { DEFAULT_CONFIG } from "../packages/waitfeed/core/config"
 import type { FeedItem } from "../packages/waitfeed/core/types"
 
 /** A fixed "now" every test shares, so marks and pruning are exact. */
@@ -48,6 +40,18 @@ afterAll(async () => {
 })
 
 describe("reader-state marks", () => {
+  it("keeps a pinned story through a refresh but respects live source switches", () => {
+    const pinned = item("https://example.com/15")
+    pinned.sources = [
+      { providerId: "HN", id: pinned.id, source: "HN" },
+      { providerId: "DEV", id: "dev-5", source: "DEV" },
+    ]
+    const config = { ...DEFAULT_CONFIG, sources: { ...DEFAULT_CONFIG.sources, hn: false } }
+    expect(visibleStory(pinned, config)).toMatchObject({ url: pinned.url, source: "DEV" })
+    config.sources.devto = false
+    expect(visibleStory(pinned, config)).toBeUndefined()
+  })
+
   it("itemKey normalizes the scheme and host, preserves the suffix and falls back to the id", () => {
     expect(itemKey(item("  HTTPS://Example.com/A?id=AbC#Section  "))).toBe("https://example.com/A?id=AbC#Section")
     expect(itemKey(item("https://User:Pass@EXAMPLE.com/A"))).toBe("https://User:Pass@example.com/A")
@@ -60,9 +64,9 @@ describe("reader-state marks", () => {
 
   it("markItem records without mutating the input state", () => {
     const state = emptyReaderState()
-    const next = markItem(state, "read", "k1", NOW)
-    expect(next.read.k1).toBe(NOW)
-    expect(state.read.k1).toBeUndefined() // the caller's state is untouched
+    const next = markItem(state, "glanced", "k1", NOW)
+    expect(next.glanced.k1).toBe(NOW)
+    expect(state.glanced.k1).toBeUndefined() // the caller's state is untouched
   })
 
   it("markItem overwrites an existing mark with the later timestamp", () => {
@@ -73,26 +77,26 @@ describe("reader-state marks", () => {
 })
 
 describe("reader grouping — seen vs upcoming", () => {
-  it("shares a read mark across HTTP scheme and host case variations", () => {
+  it("shares a display mark across HTTP scheme and host case variations", () => {
     const first = item("HTTPS://EXAMPLE.com/Article")
     const duplicate = item("https://example.com/Article")
-    const state = markItem(emptyReaderState(), "read", itemKey(first), NOW)
+    const state = markItem(emptyReaderState(), "glanced", itemKey(first), NOW)
     expect(groupItems([duplicate], state).seen).toEqual([duplicate])
   })
 
   it("does not guess that a legacy lowercase mark belongs to an uppercase path", () => {
     const upper = item("https://example.com/Article")
     const lower = item("https://example.com/article")
-    const legacy = { read: { "https://example.com/article": NOW }, glanced: {} }
+    const legacy = { glanced: { "https://example.com/article": NOW } }
     const groups = groupItems([upper, lower], legacy)
     expect(groups.seen).toEqual([lower])
     expect(groups.upcoming).toEqual([upper])
   })
 
-  it.each(["read", "glanced"] as const)("a %s mark does not hide a different case-sensitive article", (kind) => {
+  it("a display mark does not hide a different case-sensitive article", () => {
     const first = item("https://example.com/Article?id=AbC")
     const second = item("https://example.com/article?id=abc")
-    const state = markItem(emptyReaderState(), kind, itemKey(first), NOW)
+    const state = markItem(emptyReaderState(), "glanced", itemKey(first), NOW)
     const groups = groupItems([first, second], state)
     expect(groups.seen).toEqual([first])
     expect(groups.upcoming).toEqual([second])
@@ -105,41 +109,39 @@ describe("reader grouping — seen vs upcoming", () => {
     expect(upcoming.map((i) => i.url)).toEqual(["a", "b", "c"])
   })
 
-  it("read and glanced items are seen; neither is in upcoming", () => {
+  it("only displayed articles are seen, most recent display first", () => {
     const items = [item("a"), item("b"), item("c")]
-    let state = markItem(emptyReaderState(), "read", "b", NOW - HOUR)
+    let state = markItem(emptyReaderState(), "glanced", "b", NOW - HOUR)
     state = markItem(state, "glanced", "c", NOW - 2 * HOUR)
     const { seen, upcoming } = groupItems(items, state)
     expect(seen.map((i) => i.url)).toEqual(["b", "c"]) // latest mark first
     expect(upcoming.map((i) => i.url)).toEqual(["a"])
   })
 
-  it("an item marked both ways is seen exactly once", () => {
-    const items = [item("a")]
-    let state = markItem(emptyReaderState(), "glanced", "a", NOW - HOUR)
-    state = markItem(state, "read", "a", NOW)
-    const { seen, upcoming } = groupItems(items, state)
-    expect(seen).toHaveLength(1)
-    expect(upcoming).toHaveLength(0)
+  it("ignores legacy link opens when grouping stories", async () => {
+    const path = join(dir, "legacy.json")
+    await writeFile(path, JSON.stringify({ read: { a: Date.now() }, glanced: {} }))
+    const story = item("a")
+    expect(groupItems([story], await loadReaderState(path))).toEqual({ seen: [], upcoming: [story] })
   })
 })
 
 describe("reader-state pruning", () => {
   it("drops marks past the retention window and keeps fresh ones", () => {
-    let state = markItem(emptyReaderState(), "read", "fresh", NOW - MINUTE)
-    state = markItem(state, "read", "stale", NOW - 37 * HOUR)
-    state = markItem(state, "glanced", "also-stale", NOW - 36 * HOUR - 1)
+    let state = markItem(emptyReaderState(), "glanced", "fresh", NOW - MINUTE)
+    state = markItem(state, "glanced", "last-week", NOW - 7 * 24 * HOUR)
+    state = markItem(state, "glanced", "previous", NOW - 6 * 24 * HOUR)
     const pruned = pruneState(state, NOW)
-    expect(pruned.read.fresh).toBe(NOW - MINUTE)
-    expect(pruned.read.stale).toBeUndefined()
-    expect(pruned.glanced["also-stale"]).toBeUndefined()
+    expect(pruned.glanced.fresh).toBe(NOW - MINUTE)
+    expect(pruned.glanced["last-week"]).toBeUndefined()
+    expect(pruned.glanced.previous).toBe(NOW - 6 * 24 * HOUR)
   })
 })
 
 describe("reader-state persistence", () => {
   it("saves atomically, loads back, and leaves no tmp litter", async () => {
     const path = join(dir, "reader-state.json")
-    const state = markItem(emptyReaderState(), "read", "k1", NOW)
+    const state = markItem(emptyReaderState(), "glanced", "k1", Date.now())
     await saveReaderState(path, state)
     await expect(loadReaderState(path)).resolves.toEqual(state)
     const leftovers = (await readdir(dir)).filter((f) => f.includes(".tmp"))
@@ -202,9 +204,13 @@ describe("the OpenCode reader wires the ledger to the native popup (source contr
     expect(src).not.toContain("}, 50)")
   })
 
-  it("the ticker dwell still records a glance; done summary is removed in favor of clean footer pill", async () => {
+  it("follows the shared clock and leaves marking displays to the daemon", async () => {
     const src = await tui()
-    expect(src).toContain("markGlanced(")
+    expect(src).toContain("requestFeed(")
+    expect(src).toContain("nextAt")
+    expect(src).toContain("NOW PLAYING")
+    expect(src).not.toContain("markGlanced(")
+    expect(src).not.toContain("rotationTick")
     expect(src).toContain("prompt.footer.status")
     expect(src).not.toContain("✓ done")
   })
@@ -213,6 +219,8 @@ describe("the OpenCode reader wires the ledger to the native popup (source contr
     const src = await tui()
     expect(src).not.toContain("`glanced ${formatAgo(glanceAt)}`")
     expect(src, "glanceAt stays ledger-only — not a row label").not.toContain("const glanceAt")
-    expect(src, "your own opened items keep the read time").toContain("`read ${formatAgo(readAt)}`")
+    expect(src).toContain("openUrl(chosen)")
+    expect(src).not.toContain("markRead(")
+    expect(src).toContain("const footer = [score, ago]")
   })
 })

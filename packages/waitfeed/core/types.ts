@@ -1,9 +1,20 @@
 // WaitFeed core types — shared by feeds, ticker, and the TUI plugin.
+export interface FeedSource {
+  providerId: string
+  source: string
+  id: string
+  score?: number
+}
+
 export interface FeedItem {
   /** Stable dedupe key, prefixed with channel, e.g. "hn-38219371". */
   id: string
   /** Short badge shown on the line, e.g. "HN", "DEV", "GH", "R/PROG". */
   source: string
+  /** Distinguishes custom subscriptions sharing the RSS badge. */
+  providerId?: string
+  /** All source records when providers point at the same article. */
+  sources?: FeedSource[]
   title: string
   url: string
   /** One-sentence context under the headline: channel description, page meta

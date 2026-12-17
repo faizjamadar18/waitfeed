@@ -8,10 +8,24 @@
 // the bare files, with no repo tsconfig above them, and assert the package is
 // self-describing.
 import { describe, expect, it } from "vitest"
+import { build } from "esbuild"
 import { readdir, readFile } from "node:fs/promises"
 import { join, sep } from "node:path"
 
 const PKG = join(import.meta.dirname, "..", "packages", "waitfeed")
+
+it("keeps SQLite and the development SDK out of OpenCode's startup imports", async () => {
+  const { metafile } = await build({
+    entryPoints: [join(PKG, "opencode/index.ts"), join(PKG, "opencode/tui.tsx")],
+    bundle: true, packages: "external", platform: "node", format: "esm",
+    jsx: "automatic", splitting: true, outdir: "dist", write: false, metafile: true,
+  })
+  for (const output of Object.values(metafile.outputs)) {
+    expect(output.imports.map(i => i.path)).not.toContainEqual(expect.stringMatching(/^@opencode\/plugin/))
+    if (output.entryPoint?.endsWith("storage.ts")) continue
+    expect(output.imports.map(i => i.path)).not.toContain("node:sqlite")
+  }
+})
 
 /** The JSX source declaration that MUST be the first line of the TUI entry. */
 const JSX_PRAGMA = "/* @jsxImportSource @opentui/solid */"
@@ -215,19 +229,20 @@ describe("show / hide on demand — the one shared switch, keyed once per host",
   })
 })
 
-describe("AGY plugin bundle packaging (Antigravity CLI port)", () => {
-  it("the published package ships the agy/ directory", async () => {
+describe.each(["agy", "codex", "claude"])("%s bundle packaging", host => {
+  it("ships the host directory", async () => {
     const pkg = JSON.parse(await readFile(join(PKG, "package.json"), "utf8")) as { files: string[] }
-    expect(pkg.files).toContain("agy/")
+    expect(pkg.files).toContain(host + "/")
   })
 
-  it("every AGY source file obeys the consumer-machine safety rules too", async () => {
+  it("anchors files at the user's home directory", async () => {
     for (const file of await shippedCodeFiles()) {
-      if (!file.includes(`${sep}agy${sep}src${sep}`)) continue
+      if (!file.includes(`${sep}${host}${sep}src${sep}`)) continue
       const content = await readFile(file, "utf8")
       expect(content, `${file} has context-dependent code`).not.toMatch(CONTEXT_DEPENDENT)
       expect(content, `${file} imports react`).not.toMatch(REACT_IMPORT)
-      // And every file access anchors to the user's home directory.
+      // A pure re-export has no filesystem access.
+      if (/^export \{[^}]+\} from /m.test(content) && !/^import /m.test(content)) continue
       expect(content, `${file} lost its homedir anchor`).toMatch(/homedir\(\)/)
     }
   })

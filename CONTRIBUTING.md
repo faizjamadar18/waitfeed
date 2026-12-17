@@ -1,7 +1,7 @@
 # Contributing to WaitFeed
 
 Thanks for wanting to help. WaitFeed is a small, deliberately scoped tool:
-one shared local cache, three host adapters, zero keys. Keeping it that way
+one shared local cache, four host adapters, zero keys. Keeping it that way
 is the point — so most contributions are small, and PRs stay easy to review.
 
 ## Ground rules
@@ -22,7 +22,7 @@ before touching the adapters — it will save you a debugging session.
 
 ## Getting set up
 
-Requires Node 20+.
+Requires Node 26 LTS or later.
 
 ```bash
 npm ci                            # dev harness: tsc, vitest, esbuild
@@ -52,6 +52,7 @@ packages/waitfeed/opencode/   OpenCode TUI plugin + /feed reader
 packages/waitfeed/claude/     Claude Code data cycle
 packages/waitfeed/claude-mod/ Claude Code band card + /feed pane
 packages/waitfeed/agy/        Antigravity statusline
+packages/waitfeed/codex/      Codex CLI status line provider and installer
 packages/waitfeed/bin.mjs     the `npx waitfeed` init/remove wizard
 tests/                        vitest suites (unit + built-bundle E2E)
 frontend/                     the Next.js landing page + docs

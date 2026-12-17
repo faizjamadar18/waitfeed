@@ -16,9 +16,10 @@
 // Fixture note: titles are deliberately multi-word. The junk filter (by
 // design) drops unreadable single-token headlines, so one-word fake titles
 // would all vanish and mask the behavior these tests actually pin.
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
+import { DatabaseSync } from "node:sqlite"
 import { join } from "node:path"
 import {
   runPipeline,
@@ -39,12 +40,12 @@ const BASE = 1_800_000_000_000
 let dir: string
 let cachePath: string
 
-beforeAll(async () => {
+beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "waitfeed-pipeline-"))
   cachePath = join(dir, "cache.json")
 })
 
-afterAll(async () => {
+afterEach(async () => {
   if (dir) await rm(dir, { recursive: true, force: true })
 })
 
@@ -58,9 +59,6 @@ beforeEach(async () => {
     summaries: {},
     llmUnavailable: false,
   })
-  // The reader ledger is shared across tests; clear it so leftover marks
-  // can never dampen a test that seeds its own cache.
-  await rm(join(dir, "reader-state.json"), { force: true })
 })
 
 /** Deterministic test item factory — ids and urls derive from the title. */
@@ -300,6 +298,53 @@ describe("runPipeline — headline hosts (Antigravity, no story writer)", () => 
 })
 
 describe("runPipeline — shared mechanics", () => {
+  it("backs up v1 and preserves scores and display times across restarts without turning clicks into displays", async () => {
+    const path = join(dir, "waitfeed.db")
+    const db = new DatabaseSync(path)
+    const now = Date.now()
+    db.exec(`
+      CREATE TABLE articles(article_key TEXT PRIMARY KEY,url,headline,description,published_at,first_fetched_at,position);
+      CREATE TABLE article_sources(article_key,provider_id,source,source_item_id,score,PRIMARY KEY(article_key,provider_id));
+      CREATE TABLE reading_history(article_key TEXT PRIMARY KEY, displayed_at, opened_at);
+      CREATE TABLE provider_state(provider_id TEXT PRIMARY KEY,last_attempt_at,last_success_at,failures,next_check_at);
+      CREATE TABLE refresh_state(id INTEGER PRIMARY KEY,owner_token,expires_at,last_success_at,metadata);
+      INSERT INTO refresh_state VALUES(1,NULL,NULL,${now},'{}');
+      INSERT INTO articles VALUES('https://e.org/a','https://e.org/a','Saved story','Details',${now},${now},0);
+      INSERT INTO article_sources VALUES('https://e.org/a','HN','HN','hn-a',450);
+      INSERT INTO reading_history VALUES('https://e.org/a',${now},NULL),('click-only',NULL,${now});
+      PRAGMA user_version=1;
+    `)
+    db.close()
+    for (let i = 0; i < 2; i++) {
+      await runPipeline(makeDeps({ now: () => now }))
+      expect((await readWritten()).items[0]).toMatchObject({ url: "https://e.org/a", score: 450 })
+      expect(JSON.parse(await readFile(join(dir, "reader-state.json"), "utf8")))
+        .toEqual({ glanced: { "https://e.org/a": now } })
+    }
+    const backup = new DatabaseSync(path + ".v1.bak", { readOnly: true })
+    try {
+      expect(backup.prepare("SELECT count(*) n FROM reading_history").get()?.n).toBe(2)
+    } finally {
+      backup.close()
+    }
+  })
+
+  it("restores a lost display snapshot from migrated news without fetching or losing concurrent marks", async () => {
+    const news = Array.from({ length: 8 }, (_, n) => item(`Saved article ${n}`))
+    await writeCacheDoc(cachePath, { items: news, fetchedAt: BASE - 100, summaries: {}, llmUnavailable: true })
+    const original = await readFile(cachePath, "utf8")
+    const fetch = fetchOnce([])
+    await runPipeline(makeDeps({ fetchFeeds: fetch.run }))
+    await rm(cachePath)
+    await Promise.all([markSeen([news[0].url]), markSeen([news[1].url])])
+    await runPipeline(makeDeps({ fetchFeeds: fetch.run }))
+    expect(fetch.times()).toBe(0)
+    expect((await readWritten()).items).toHaveLength(8)
+    expect(await readFile(cachePath + ".pre-sqlite", "utf8")).toBe(original)
+    const history = JSON.parse(await readFile(join(dir, "reader-state.json"), "utf8"))
+    expect(Object.keys(history.glanced).sort()).toEqual([news[0].url, news[1].url])
+  })
+
   it("fetches nothing while the cache is fresh", async () => {
     await writeCacheDoc(cachePath, {
       items: [item("Warm cached item")],
@@ -331,7 +376,7 @@ describe("runPipeline — shared mechanics", () => {
     expect(titles).not.toContain("Ancient expired item")
   })
 
-  it("serializes concurrent cycles through the cycle lock", async () => {
+  it("serializes concurrent cycles through SQLite", async () => {
     let release!: () => void
     const gate = new Promise<void>((r) => {
       release = r
@@ -352,7 +397,7 @@ describe("runPipeline — shared mechanics", () => {
     expect(invocations).toBe(1)
   })
 
-  it("steals a stale lock file left behind by a dead run", async () => {
+  it("ignores an expired pre-upgrade lock", async () => {
     const later = 2_000_000_000_000
     await mkdir(dir, { recursive: true })
     await writeFile(join(dir, "cycle.lock"), `${later - 2 * HOUR}`, "utf8")

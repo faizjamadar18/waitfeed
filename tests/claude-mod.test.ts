@@ -68,10 +68,9 @@ describe("register.js obeys the static-analysis rules", () => {
       "$.ui.resolve(e)",
       "$.ui.invalidate('ui.render')",
       "$.fs.read(",
-      "$.fs.write(",
       "$.env.get(",
       "$.process.run([",
-      "$.clock.every(TICKER_DWELL_MS",
+      "$.clock.every(CHECK_MS",
     ]) {
       expect(src, `missing the full call: ${call}`).toContain(call)
     }
@@ -175,9 +174,9 @@ describe("the news card rides the AbovePrompt band", () => {
     expect(src).not.toMatch(/gap:\s*0/)
   })
 
-  it("dwell timer invalidates UI periodically for the band", async () => {
+  it("shared timer updates the UI for the band", async () => {
     const src = await registerSrc()
-    expect(src).toContain("const TICKER_DWELL_MS = 20_000")
+    expect(src).toContain("const HEARTBEAT_MS = 5_000")
     expect(src).toContain("$.ui.invalidate('ui.render')")
   })
 })
@@ -189,13 +188,11 @@ describe("shared data — the same rule as every host", () => {
     expect(src).toContain("+ '/cache.json'")
     expect(src).toContain("+ '/reader-state.json'")
   })
-  it("keeps the explicit read time as the only auto label", async () => {
+  it("reports session activity and keeps snapshots read-only", async () => {
     const src = await registerSrc()
-    expect(src, "the only auto label kept is your own read time").toContain("'read ' + agoOf(")
-  })
-  it("marks read and re-reads the ledger right before writing", async () => {
-    const src = await registerSrc()
-    expect(src).toContain("async function markRead(")
+    expect(src).not.toContain("$.fs.write(")
+    expect(src).toContain("'--session'")
+    expect(src).not.toContain("'--mark-read'")
     expect(src).toContain("async function openLink(")
     expect(src).toContain("await $.ui.toast(")
   })

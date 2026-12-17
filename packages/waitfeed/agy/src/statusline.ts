@@ -10,8 +10,8 @@
 //       github.com/…/the-story           ← muted OSC 8 link: ctrl+click opens it
 //   - idle, sign-in/startup, error, unknown/missing → prints nothing (the
 //     dwell clock stands still; the news never shows on the splash screen)
-//   - the walk is persisted in agy-rotation.json as { ticks, windowStart }
-//     and only written when it advanced (legacy {rotation} files migrate).
+//   - each conversation catches up to the shared card on redraw.
+//     Older hosts without IDs use the local agy-rotation.json walk.
 //
 // Glue only: parse stdin → load shared data → render → print (painting
 // included, as paintAgyRows lives in core). Plain-Node compatible because
@@ -23,9 +23,16 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { loadConfig } from "../../core/config"
+import { getHostNewsMode, loadConfig, newsVisible } from "../../core/config"
+import { requestFeed } from "../../core/daemon-client"
 import { readCacheDoc } from "../../core/pipeline"
+import { itemKey } from "../../core/item-key"
+import { recordMarks } from "../../core/storage"
+import type { FeedItem } from "../../core/types"
+import { preferredSource } from "../../core/ticker"
 import {
+  isAgyBusy,
+  pickAgyCard,
   paintAgyRows,
   renderAgySnapshot,
   AGY_DWELL_DEFAULT_MS,
@@ -67,7 +74,7 @@ function readStdinText(): Promise<string> {
   })
 }
 
-function parseState(raw: string): AgyStatuslineState {
+function parseState(raw: string): AgyStatuslineState & { id?: string } {
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>
     if (parsed && typeof parsed === "object") {
@@ -84,6 +91,9 @@ function parseState(raw: string): AgyStatuslineState {
             ? parsed.terminalWidth
             : undefined
       return {
+        id: [parsed.conversation_id, parsed.session_id].find(
+          (value): value is string => typeof value === "string" && value.trim() !== "",
+        ),
         agent_state: agentState,
         terminal_width: terminalWidth,
       }
@@ -98,24 +108,26 @@ function parseState(raw: string): AgyStatuslineState {
  * completed while busy, and when the current window opened. Legacy files
  * ({rotation}) migrate: a render-count walk becomes a tick count. Any
  * failure here is non-fatal — the ticker still renders. */
-async function readDwellState(file: string): Promise<{ ticks: number; windowStart: number }> {
+interface DwellState { ticks: number; windowStart: number; card?: FeedItem }
+
+async function readDwellState(file: string): Promise<DwellState> {
   try {
-    const parsed = JSON.parse(await readFile(file, "utf8")) as { ticks?: unknown; rotation?: unknown; windowStart?: unknown }
+    const parsed = JSON.parse(await readFile(file, "utf8")) as Partial<DwellState> & { rotation?: unknown }
     const ticksRaw = typeof parsed.ticks === "number" && parsed.ticks >= 0 ? parsed.ticks : undefined
     const legacy = typeof parsed.rotation === "number" && parsed.rotation >= 0 ? parsed.rotation : undefined
     const ticks = ticksRaw ?? legacy ?? 0
     const windowStart = typeof parsed.windowStart === "number" && parsed.windowStart > 0 ? parsed.windowStart : 0
-    return { ticks, windowStart }
+    return { ticks, windowStart, card: parsed.card }
   } catch {
     return { ticks: 0, windowStart: 0 }
   }
 }
 
-async function writeDwellState(file: string, ticks: number, windowStart: number): Promise<void> {
+async function writeDwellState(file: string, state: DwellState): Promise<void> {
   try {
     await mkdir(join(file, ".."), { recursive: true })
     const tmp = `${file}.${Date.now()}.tmp`
-    await writeFile(tmp, JSON.stringify({ ticks, windowStart }), "utf8")
+    await writeFile(tmp, JSON.stringify(state), "utf8")
     await rename(tmp, file)
   } catch {
     // never fail the statusline render over bookkeeping
@@ -125,15 +137,6 @@ async function writeDwellState(file: string, ticks: number, windowStart: number)
 export async function main(argv: string[]): Promise<void> {
   const dir = dataDir(argv)
   const state = parseState(await readStdinText())
-  const dwellFile = join(dir, "agy-rotation.json")
-  const dwell = await readDwellState(dwellFile)
-
-  let cache = null
-  try {
-    cache = (await readCacheDoc(join(dir, "cache.json"))).cache
-  } catch {
-    cache = null // first run or mid-write: honestly empty
-  }
   // The user's config lives next to the cache: same channel switches and
   // dwell seconds the OpenCode TUI honors — tests point --data-dir at a
   // temp dir, so the render stays deterministic there.
@@ -144,17 +147,46 @@ export async function main(argv: string[]): Promise<void> {
     cfg = null
   }
 
+  // The CLI calls this program on state changes. A slow redraw joins the
+  // current card immediately, without replaying any missed intervals.
+  const visible = newsVisible(getHostNewsMode(cfg, "agy"), isAgyBusy(state))
+  const shared = state.id
+    ? await requestFeed(dir, { host: "agy", id: state.id, state: visible ? "working" : "idle" }).catch(() => null)
+    : null
+  if (shared && (!visible || !shared.current)) return
+  const dwellFile = join(dir, "agy-rotation.json")
+  const dwell: DwellState = shared ? { ticks: 0, windowStart: 0 } : await readDwellState(dwellFile)
+  const cache = shared?.current
+    ? { items: [shared.current], summaries: {}, llmUnavailable: true, fetchedAt: 0 }
+    : (await readCacheDoc(join(dir, "cache.json")).catch(() => null))?.cache ?? null
+  const now = Date.now()
+  const dwellMs = cfg?.dwellSeconds ? cfg.dwellSeconds * 1000 : AGY_DWELL_DEFAULT_MS
+  // Preserve this card through a feed replacement, respecting source toggles.
+  if (cache && dwell.card?.title && now - dwell.windowStart < dwellMs) {
+    const card = cfg ? preferredSource(dwell.card, cfg) : dwell.card
+    if (pickAgyCard([card], 0, cfg)) cache.items = [card]
+  }
   const out = renderAgySnapshot({
     cache,
     config: cfg,
     ticks: dwell.ticks,
     windowStart: dwell.windowStart,
-    dwellMs: cfg?.dwellSeconds ? cfg.dwellSeconds * 1000 : AGY_DWELL_DEFAULT_MS,
+    dwellMs,
+    now,
     state,
     host: "agy",
   })
-  if (out.ticks !== dwell.ticks || out.windowStart !== dwell.windowStart) {
-    await writeDwellState(dwellFile, out.ticks, out.windowStart)
+  const card = out.rows.length ? pickAgyCard(cache?.items ?? [], out.ticks, cfg) : undefined
+  if (!shared && (out.windowStart !== dwell.windowStart || card?.id !== dwell.card?.id)) {
+    await writeDwellState(dwellFile, { ticks: out.ticks, windowStart: out.windowStart, card })
+    // A late redraw can jump several ticks. Only the previous card was
+    // actually shown. Clear it on idle so that idle time cannot mark it.
+    if (!state.id && dwell.card?.url && dwell.windowStart > 0 && now - dwell.windowStart >= dwellMs) {
+      const at = dwell.windowStart + dwellMs
+      await recordMarks(dir, { glanced: { [itemKey(dwell.card)]: at } }, 0).catch(() => {
+        // A busy database should never hold up or blank the statusline.
+      })
+    }
   }
   // The card, painted (channel-colored badge, muted body, OSC 8 link — see
   // core). One trailing newline keeps the "print nothing while quiet" shape

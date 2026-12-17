@@ -1,22 +1,6 @@
-// WaitFeed data pipeline — the host-neutral news cycle every WaitFeed host
-// shares. OpenCode's server plugin and the Antigravity CLI scheduler both
-// run THIS cycle; they differ only in the injected story-writer hook:
-//
-//   fetch channels → dedupe/merge newest-first → carry recent items →
-//   enrich descriptions → drop junk → write cache.json → story phase?
-//
-// STORY hosts (OpenCode) inject writeStories: the LLM layer re-probes every
-// cycle (llmUnavailable resets to false), enrichment stops the moment the
-// story target is met, and the writer saves incrementally.
-//
-// HEADLINE hosts (Antigravity) inject nothing: the cache is pinned to
-// headline mode (llmUnavailable stays true) and enrichment runs at its own
-// per-cycle budget. AGY plugins have no LLM API (verified against the
-// official docs 2026-10-25) — the port adds zero API keys.
-//
-// All I/O is injectable or parameterized so tests run real cycles against a
-// temp directory with zero network.
-import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises"
+// Shared cache helpers and legacy single-cycle runner. The daemon schedules
+// providers independently in poller.ts. Network calls stay outside SQLite.
+import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises"
 import { appendFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import type { ChannelKey, WaitFeedConfig } from "./config"
@@ -24,8 +8,8 @@ import { CHANNEL_KEYS, channelForSource } from "./config"
 import type { EnrichOptions } from "./enrich"
 import type { FetchAllResult } from "./feeds"
 import { isStoryable } from "./llm"
-import { groupItems, loadReaderState } from "./reader-state"
-import { dropJunk, dropNonEnglish, mergeItems, retainMerge } from "./ticker"
+import { groupItems, type ReaderState } from "./reader-state"
+import { dropJunk, dropNonEnglish, preferredSource, retainMerge } from "./ticker"
 import type { FeedItem } from "./types"
 
 /** How long a fresh cache suppresses fetching: 30 minutes per feed cycle. */
@@ -40,7 +24,7 @@ const ENRICH_PER_CYCLE = 24
 /** Runtime story target — story hosts stop enriching the moment this many
  * story-complete cards exist (the visible pool for the rotating ticker). */
 export const STORY_TARGET = 60
-/** A stale cycle lock older than this is stolen by a live run. */
+/** A crashed refresher loses ownership after this interval. */
 const LOCK_TTL_MS = 10 * 60 * 1000
 /** Reader low-water: when fewer than this many on-screen-unread items remain
  * the queue is about to run dry — refill it from the back before the reader
@@ -133,22 +117,6 @@ export async function writeCacheDoc(path: string, cache: CacheFile, extra: Recor
   await rename(tmp, path)
 }
 
-async function acquireLock(path: string, nowMs: number): Promise<boolean> {
-  try {
-    const content = await readFile(path, "utf8").catch(() => "")
-    if (content) {
-      const ts = Number(content.trim())
-      if (Number.isFinite(ts) && nowMs - ts < LOCK_TTL_MS) return false // someone is working
-      await writeFile(path, `${nowMs}`, "utf8") // stale lock — steal it
-      return true
-    }
-    await writeFile(path, `${nowMs}`, { encoding: "utf8", flag: "wx" })
-    return true
-  } catch {
-    return false // exists → someone is working
-  }
-}
-
 /** How many on-screen-eligible items are story-complete right now. Items
  * without a usable description are permanently plain and never count. */
 export function storyReady(cache: CacheFile, items: FeedItem[]): number {
@@ -161,13 +129,12 @@ export function storyReady(cache: CacheFile, items: FeedItem[]): number {
  * shows) never counts. A missing/corrupt ledger loads as "everything unread"
  * — it under-counts marks, never over-counts — so a real on-screen backlog is
  * never mistaken for a dry pool. */
-async function countUnread(
-  dir: string,
+export function countUnread(
+  state: ReaderState,
   cache: CacheFile,
   cfg: WaitFeedConfig,
   storyHost: boolean,
-): Promise<number> {
-  const state = await loadReaderState(join(dir, "reader-state.json"))
+): number {
   const on = new Set(CHANNEL_KEYS.filter((k) => cfg.sources[k]))
   const offered = storyHost ? cache.items.filter((it) => !!cache.summaries[it.url]?.text) : cache.items
   const visible = offered.filter((it) => {
@@ -179,37 +146,35 @@ async function countUnread(
 }
 
 /**
- * One shared data cycle. Never throws — a failed cycle logs and leaves the
- * standing cache untouched, and the cycle lock is always released.
+ * A failed cycle logs the error and leaves the last committed feed available.
+ * Ownership expires even if the process exits without releasing it.
  */
 export async function runPipeline(deps: PipelineDeps): Promise<void> {
+  // OpenCode imports the logger in this module before the Node helper starts.
+  const { claimRefresh, commitRefresh, publishSnapshots, releaseRefresh } = await import("./storage")
   const now = deps.now ?? (() => Date.now())
   const refreshMs = deps.refreshMs ?? REFRESH_MS_DEFAULT
   const maxItems = deps.maxItems ?? CACHE_ITEMS_DEFAULT
   const log = deps.log ?? (() => {})
-  const lockPath = join(dirname(deps.cachePath), "cycle.lock")
-  let held = false
+  const dir = dirname(deps.cachePath)
+  let token: string | undefined
   try {
-    held = await acquireLock(lockPath, now())
-    if (!held) return
-    let cache: CacheFile
-    let extra: Record<string, unknown>
-    try {
-      ({ cache, extra } = await readCacheDoc(deps.cachePath))
-    } catch {
-      cache = emptyCache()
-      extra = {}
-    }
+    const claim = claimRefresh(dir, now(), LOCK_TTL_MS)
+    if (!claim) return
+    token = claim.token
+    const { cache, extra, history, firstFetchedAt } = claim
     // Config re-read every cycle: reader toggles apply at the next fetch
     // without any restart, and disabled channels are never contacted.
     const cfg = await deps.loadConfig()
+    cache.items = cache.items.map(it => preferredSource(it, cfg))
+    publishSnapshots(dir, cfg)
     const age = now() - cache.fetchedAt
     if (cache.items.length > 0 && age < refreshMs) {
       // Queue refill: as soon as the reader is nearly out of unseen items we
       // fetch again to top the queue up from the back — prompt, but never
       // faster than the floor so the sources stay polite.
-      const unread = await countUnread(
-        dirname(deps.cachePath),
+      const unread = countUnread(
+        history,
         cache,
         cfg,
         deps.writeStories !== undefined,
@@ -226,12 +191,18 @@ export async function runPipeline(deps: PipelineDeps): Promise<void> {
     cache.llmUnavailable = !deps.writeStories
 
     const { groups, status } = await deps.fetchFeeds(cfg.sources, cfg.rssUrls)
-    const fetched = mergeItems(groups, maxItems)
+    if (status.length && status.every(s => s.error !== undefined)) {
+      commitRefresh(dir, token, now(), status)
+      log("cycle: all providers failed, retaining the last successful feed")
+      return
+    }
     // English-only, cheapest-first: right after the merge, BEFORE enrich —
     // foreign items (fresh or already saved in the cache) cost no digest
     // work and reach no host. See ticker.dropNonEnglish.
     const merged = dropNonEnglish(
-      retainMerge(cache.items, fetched, { ttlMs: RETAIN_TTL_MS, cap: maxItems, now: now() }),
+      retainMerge(cache.items, groups.flat(), {
+        ttlMs: RETAIN_TTL_MS, cap: maxItems, now: now(), history, firstFetchedAt, protectedKeys: claim.protectedKeys,
+      }),
     )
     if (deps.writeStories) {
       // Story mode shows ONLY story-complete items, so enrichment keeps a
@@ -250,8 +221,13 @@ export async function runPipeline(deps: PipelineDeps): Promise<void> {
     )
     cache.items = items
     cache.fetchedAt = now()
-    const save = (patch: Record<string, unknown> = {}): Promise<void> =>
-      writeCacheDoc(deps.cachePath, cache, { ...extra, ...patch })
+    let reports = status
+    const save = async (patch: Record<string, unknown> = {}): Promise<void> => {
+      Object.assign(extra, patch)
+      commitRefresh(dir, claim.token, now(), reports, { cache, firstFetchedAt })
+      reports = []
+      publishSnapshots(dir, cfg, { ...extra, summaries: cache.summaries, llmUnavailable: cache.llmUnavailable })
+    }
     await save() // headline data lands now; the host reveals items as stories arrive
 
     if (deps.writeStories) {
@@ -260,7 +236,13 @@ export async function runPipeline(deps: PipelineDeps): Promise<void> {
   } catch (err) {
     log(`cycle FAILED: ${(err as Error)?.message ?? String(err)}`)
   } finally {
-    if (held) await unlink(lockPath).catch(() => {})
+    if (token) {
+      try {
+        releaseRefresh(dir, token)
+      } catch (err) {
+        log(`cycle release FAILED: ${(err as Error).message}`)
+      }
+    }
   }
 }
 

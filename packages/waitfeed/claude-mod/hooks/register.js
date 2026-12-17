@@ -2,13 +2,12 @@
 //
 // While Claude executes, the band above the prompt shows the same rotating
 // news card the other hosts render. Type /feed and the reader pane opens:
-// press a headline and the link opens in your browser while the row is
-// marked read. Press ctrl+n (bound by `waitfeed init` to this mod's own
+// press a headline and the link opens in your browser.
+// Press ctrl+n (bound by `waitfeed init` to this mod's own
 // /waitfeed command) to hide the card, and press it again to bring it back:
 // the mod owns the toggle, so it always reverses — the host's own ctrl+x
 // ctrl+a is a separate switch that collapses the whole band. Everything
-// renders FROM the shared cache
-// (~/.config/waitfeed/cache.json) that the fetch pipeline keeps fresh —
+// renders from the daemon's current card and shared cache —
 // this mod never fetches. Strictly observational: it draws, and it never
 // touches prompts, tools, or Claude's behavior.
 //
@@ -38,16 +37,22 @@
 // count the same rows.
 
 const PANE = 'waitfeed'
-const TICKER_DWELL_MS = 20_000
+const CHECK_MS = 500
+const HEARTBEAT_MS = 5_000
 const PANE_MAX_ROWS = 100
-const MARK_MAX_AGE_MS = 36 * 60 * 60 * 1000
+const MARK_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 
-// Module state — renders READ these; only refresh() and markRead() WRITE,
-// and both are top-level functions this file owns, as validation requires.
+// Module state — renders READ these; history updates after refresh or a completed display.
 let cacheItems = []
 let newsConfig = null
-let seen = { read: {}, glanced: {} }
-let cursor = 0
+let seen = {}
+const instance = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2)
+let current = null
+let active = false
+let reported = false
+let paneOpen = false
+let inFlight = false
+let nextCheck = 0
 // The cursor: where the focus ring sits, starting (and resuming a fresh
 // open) on the first UPCOMING row; and the Button keys in pane draw
 // order, refilled at every render of our pane.
@@ -78,34 +83,21 @@ function agoOf(ms) {
   return Math.floor(h / 24) + 'd'
 }
 
-/** Marks age out at the window the cache keeps items — both piles together. */
-function pruneState(state) {
-  const floor = Date.now() - MARK_MAX_AGE_MS
-  const out = { read: {}, glanced: {} }
-  for (const [key, at] of Object.entries(state.read || {})) if (at > floor) out.read[key] = at
-  for (const [key, at] of Object.entries(state.glanced || {})) if (at > floor) out.glanced[key] = at
-  return out
-}
-
-/** The row meta. The only auto label kept is a read YOU made ("read 2m");
- * a ticker glance decides the piles but is never printed on a row. */
-function metaOf(it, withRead) {
-  const key = itemKeyOf(it)
+function metaOf(it) {
   const bits = []
-  if (withRead && seen.read[key]) bits.push('read ' + agoOf(seen.read[key]))
   if (it.score) bits.push('▲ ' + it.score)
   if (it.time) bits.push(agoOf(it.time))
   return bits.join(' · ')
 }
 
-/** The two piles the shared ledger defines: one mark of either kind —
- * read OR glanced — puts an item in SEEN, exactly like the OpenCode reader. */
+/** Only a completed ticker display places a story in SEEN. */
 function groupItems(items) {
   const seenPile = []
   const upcoming = []
   for (const it of items) {
     const key = itemKeyOf(it)
-    const at = Math.max(seen.read[key] || 0, seen.glanced[key] || 0)
+    if (current && key === itemKeyOf(current)) continue
+    const at = seen[key] || 0
     if (at > 0) seenPile.push({ it, at })
     else upcoming.push(it)
   }
@@ -132,16 +124,16 @@ async function parseFile($, path) {
 
 /** The shared dir every host anchors at: home + /.config/waitfeed — never a
  * cwd (the mod may run from any project on this machine). */
-async function waitFeedDir($) {
+async function homeDir($) {
   const winHome = await $.env.get('USERPROFILE')
   const home = winHome || (await $.env.get('HOME')) || ''
-  return home.replace(/\\/g, '/') + '/.config/waitfeed'
+  return home.replace(/\\/g, '/')
 }
 
 /** Re-read the shared cache + ledger. Any failure keeps the previous state:
  * the cache is only ever written by the fetch pipeline, never here. */
 async function refresh($) {
-  const dir = await waitFeedDir($)
+  const dir = (await homeDir($)) + '/.config/waitfeed'
   let data = null
   try {
     data = await parseFile($, dir + '/cache.json')
@@ -162,32 +154,31 @@ async function refresh($) {
   } catch {
     ledger = null
   }
-  seen = pruneState({
-    read: ledger && typeof ledger.read === 'object' ? ledger.read : {},
-    glanced: ledger && typeof ledger.glanced === 'object' ? ledger.glanced : {},
-  })
+  seen = {}
+  const floor = Date.now() - MARK_MAX_AGE_MS
+  for (const [key, at] of Object.entries(ledger?.glanced || {})) {
+    if (at > floor) seen[key] = at
+  }
 }
 
-/** Mark read + write the ledger back. Read again right before writing (the
- * mods docs' advice for values several sessions change) so a glance another
- * host recorded between our load and this press survives. `$.fs.write` is
- * not atomic — the OpenCode TUI owns the atomic write path; a race here is
- * milliseconds wide and loses at most one mark, never the file's shape. */
-async function markRead($, it) {
-  const key = itemKeyOf(it)
-  if (!key) return
-  const dir = await waitFeedDir($)
-  let state = null
+// Only a transition, heartbeat or shared deadline starts a helper. The timer
+// can check cheaply without spawning a process on every screen redraw.
+async function report($, state) {
   try {
-    const ledger = await parseFile($, dir + '/reader-state.json')
-    state = ledger && typeof ledger.read === 'object' ? ledger : { read: {}, glanced: {} }
+    const helper = (await homeDir($)) + '/.claude/waitfeed/dist/scheduler.mjs'
+    const stdin = JSON.stringify({ host: 'claude', id: instance, state })
+    const result = await $.process.run(['node', helper, '--session'], {
+      stdin, timeoutMs: state === 'closed' ? 1000 : 4000,
+    })
+    if (state === 'closed') return
+    if (result.exitCode !== 0) throw new Error('WaitFeed helper failed')
+    const reply = JSON.parse(result.stdout)
+    current = reply.current || null
+    if (reply.nextAt) nextCheck = Math.min(nextCheck, reply.nextAt)
   } catch {
-    state = seen
+    // Undefined enables offline fallback. Null means the daemon is out of stories.
+    if (!current) current = undefined
   }
-  state = pruneState(state)
-  state.read[key] = Date.now()
-  seen = state
-  await $.fs.write(dir + '/reader-state.json', JSON.stringify(state, null, 2))
 }
 
 /** Open the link in the user's browser. Argument list, no shell — the way
@@ -219,7 +210,7 @@ async function openLink($, url) {
 // The same rotating card the other hosts draw, now in Claude Code's band
 // instead of the status line: the channel-colored badge, the clean headline,
 // the muted score/age meta, the muted description, and the origin link. It
-// renders FROM the shared cache only — never a fetch — and rides the host's
+// renders the shared card without a fetch and rides the host's
 // own busy truth (`e.props.isWorking`) instead of the old activity ledger.
 // The shared `newsMode` switch can still silence it mid-run.
 
@@ -324,6 +315,7 @@ function descTextOf(it, bodyColumns) {
 export function register(on) {
   // Runs before your first prompt, and again after every reload.
   on('session.start', async ($, e, next) => {
+    active = false
     // /feed — immediate lets the pane open while Claude is working.
     try {
       await $.command.register({
@@ -352,30 +344,48 @@ export function register(on) {
     } catch {
       // No cache yet — the first pipeline cycle fills it; empty states draw.
     }
-    // Rotation: the same wall-clock dwell the other hosts use. The timer
-    // also re-reads the cache the pipeline may have rewritten since, then
-    // asks Claude Code to draw our render sites again.
-    $.clock.every(TICKER_DWELL_MS, async () => {
+    $.clock.every(CHECK_MS, async () => {
+      if (inFlight || (!active && !reported && !paneOpen)) return
+      if (active === reported && Date.now() < nextCheck) return
+      inFlight = true
+      nextCheck = Date.now() + HEARTBEAT_MS
       try {
+        reported = active
+        await report($, active ? 'working' : 'idle')
         await refresh($)
-        cursor = (cursor + 1) % Math.max(1, cacheItems.length)
-      } catch {
-        // A failed refresh keeps the previous card until the next tick.
+        $.ui.invalidate('ui.render')
+      } finally {
+        inFlight = false
       }
-      $.ui.invalidate('ui.render')
     })
+    return next(e)
+  })
+
+  on('session.end', async ($, e, next) => {
+    active = false
+    paneOpen = false
+    if (reported) await report($, 'closed')
+    reported = false
     return next(e)
   })
 
   // Runs when you type /feed — open the pane with the keyboard; Esc closes it.
   on('command.run', { command: 'feed' }, async ($) => {
+    await report($, active ? 'working' : 'idle')
+    await refresh($)
     await $.ui.open({ id: PANE, title: 'WaitFeed — feed', focus: true, closeOnEscape: true })
+    paneOpen = true
     // A fresh open starts the cursor on the first UPCOMING row again; the
     // autoFocus'ed row will raise ui.focus onto it anyway once it lands.
     ringKey = 'up-0'
     rowKeys = []
     // Print nothing in the transcript — the pane IS the response.
     return {}
+  })
+
+  on('ui.close', async ($, e, next) => {
+    if (e.id === PANE) paneOpen = false
+    return next(e)
   })
 
   // Runs when you press ctrl+n (the /waitfeed command): flip the card's own
@@ -389,7 +399,7 @@ export function register(on) {
 
   // The band above the prompt: the rotating news card, while the agent works.
   // Claude Code fires `ui.render` for the band on every redraw and on our own
-  // `$.ui.invalidate` (the 20 s dwell tick, or ctrl+n). Four switches can take
+  // `$.ui.invalidate` (a shared card update, or ctrl+n). Four switches can take
   // the card and we pass on each: the engine's own survey (`hasSurvey`), a
   // band the person collapsed (`isCollapsed` — the host's ctrl+x ctrl+a, which
   // a mod can neither read nor undo), our own ctrl+n toggle (`cardHidden`),
@@ -405,13 +415,18 @@ export function register(on) {
   // of it, a flush card reads as part of the agent's output. Nothing goes
   // below — that would stack a second gap under the prompt's own.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    active = !!e.props.isWorking
     if (e.props.hasSurvey || e.props.isCollapsed) return next(e)
     if (cardHidden) return next(e)
     if (!e.props.isWorking) return next(e)
+    // Join the shared sequence before painting. Never flash the first
+    // cached story while waiting for the first reply from the daemon.
+    if (!reported || (!current && inFlight)) return next(e)
     if (newsModeOf(newsConfig) === 'hide') return next(e)
-    const list = visibleItems(cacheItems, newsConfig)
-    if (list.length === 0) return next(e)
-    const it = list[((cursor % list.length) + list.length) % list.length]
+    if (current === null) return next(e)
+    const it = current
+      ? visibleItems([current], newsConfig)[0]
+      : visibleItems(cacheItems, newsConfig).find(item => !seen[itemKeyOf(item)])
     if (!it) return next(e)
 
     const { Box, Text, Link } = $.ui.resolve(e)
@@ -456,7 +471,6 @@ export function register(on) {
     // Leave other mods' panes alone.
     if (e.requestId !== PANE) return next(e)
     const { Box, Text, Button } = $.ui.resolve(e)
-    const redraw = () => $.ui.invalidate('ui.render')
     // The cursor list's draw order refills at every render of THIS pane;
     // renders of other panes never reach past the guard above.
     rowKeys = []
@@ -473,7 +487,7 @@ export function register(on) {
       }),
       Text({ children: [' '] }),
     ]
-    if (cacheItems.length === 0) {
+    if (!current && cacheItems.length === 0) {
       children.push(
         Text({
           children: ['The shared cache has no news yet — the next fetch cycle fills this pane.'],
@@ -492,12 +506,12 @@ export function register(on) {
       const out = []
       items.slice(0, PANE_MAX_ROWS).forEach((it, i) => {
         rowKeys.push(tag + '-' + i)
-        const unread = !seen.read[itemKeyOf(it)]
+        const upcoming = !seen[itemKeyOf(it)]
         const rowChildren = [
           Text({ children: ['[' + (it.source || 'RSS') + ']'], dimColor: true }),
-          Text({ children: [' ' + (it.title || it.id)], bold: unread }),
+          Text({ children: [' ' + (it.title || it.id)], bold: upcoming }),
         ]
-        const meta = metaOf(it, true)
+        const meta = metaOf(it)
         if (meta) rowChildren.push(Text({ children: ['  ' + meta], dimColor: true }))
         out.push(
           Button({
@@ -508,11 +522,8 @@ export function register(on) {
             ...(focusRow && i === 0 ? { autoFocus: true } : {}),
             children: rowChildren,
             onPress: async () => {
-              await markRead($, it)
-              redraw()
               try {
                 await openLink($, it.url || '')
-                await $.ui.toast('Opened · marked read')
               } catch {
                 await $.ui.toast('The link could not be opened')
               }
@@ -523,7 +534,13 @@ export function register(on) {
       return out
     }
 
-    // UPCOMING first — the news you have not read is the news you came for.
+    if (current) {
+      children.push(
+        Text({ children: ['NOW PLAYING'], bold: true }),
+        ...rows([current], 'now', !groups.upcoming.length),
+        Text({ children: [' '] }),
+      )
+    }
     children.push(
       Text({ children: ['UPCOMING — new to you (' + groups.upcoming.length + ')'], bold: true }),
       ...rows(groups.upcoming, 'up', true),

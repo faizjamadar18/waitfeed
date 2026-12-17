@@ -9,6 +9,25 @@ Entries begin with `1.3.0`. The project's earlier releases (`1.0.0` → `1.2.0`)
 predate this file; their history lives in the git log and on
 [npm](https://www.npmjs.com/package/waitfeed?activeTab=versions).
 
+## [2.0.0] - 2026-12-18
+
+### Breaking changes
+
+- WaitFeed now requires Node.js 26 or later for built-in SQLite. Close older
+  sessions and run `npx waitfeed@latest init` after upgrading.
+
+### Added
+
+- Codex CLI setup, status line support and removal alongside OpenCode,
+  Claude Code and Antigravity.
+- A shared local daemon that coordinates news rotation across active sessions.
+- Popular stories, paginated refills and seven days of duplicate protection.
+
+### Changed
+
+- Migrated local feed data to SQLite. JSON files remain available as display
+  snapshots for the terminal integrations.
+
 ## [1.3.0] - 2026-11-17
 
 ### Added

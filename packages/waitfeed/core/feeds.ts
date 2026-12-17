@@ -1,8 +1,6 @@
-// WaitFeed channels — all free, all keyless, one poll per feed per interval.
-// Every fetcher is defensive: failures return [] so one dead channel never
-// breaks the whole line. Nothing leaves the machine except these requests.
-// Verified 2026-10-17 from this machine: HN/DEV/GH JSON work; Reddit blocks
-// non-browser JSON (403 HTML) but serves RSS — so Reddit uses its Atom feed.
+// WaitFeed channels — all free, all keyless.
+// Each job reports its own result or throws so the daemon can retry it independently.
+import { createHash } from "node:crypto"
 import Parser from "rss-parser"
 import type { ChannelKey } from "./config"
 import type { FeedItem } from "./types"
@@ -14,24 +12,66 @@ const TIMEOUT_MS = 10_000
  * complete sentence, so stored data never ends mid-sentence. The display
  * layer wraps what it gets — it never re-saves the text. */
 const CONTEXT_MAX = 600
-/** HN look-through: the ID list is one free call, so scanning ~90 fresh
- * stories per cycle costs nothing and keeps the usable pool deep enough
- * that the 60-story runtime target always fills. */
+/** Cap item requests after fetching the HN list of story IDs. */
 export const HN_LOOK = 90
+const PAGE_SIZE = 30
 
-const rss = new Parser({ timeout: TIMEOUT_MS, headers: { "User-Agent": UA } })
+export interface PageResult {
+  items: FeedItem[]
+  hasMore: boolean
+}
 
-async function fetchJson<T>(url: string): Promise<T> {
-  const res = await fetch(url, {
-    headers: { "User-Agent": UA, Accept: "application/json" },
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-  })
-  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`)
-  return (await res.json()) as T
+const rss = new Parser()
+
+export interface Validators {
+  etag?: string
+  lastModified?: string
+  lastSuccessAt?: number
+}
+
+export interface FeedResult extends Validators {
+  items: FeedItem[]
+  unchanged?: boolean
+}
+
+export interface FeedJob {
+  id: string
+  name: string
+  run: (validators?: Validators) => Promise<FeedResult>
+  page?: (page: number, mode: "popular" | "wider" | "latest", knownIds: Set<string>) => Promise<PageResult>
+}
+
+async function request(url: string, validators: Validators = {}) {
+  const headers = new Headers({ "User-Agent": UA })
+  if (validators.etag) headers.set("If-None-Match", validators.etag)
+  if (validators.lastModified) headers.set("If-Modified-Since", validators.lastModified)
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(TIMEOUT_MS) })
+  if (res.ok || res.status === 304) return res
+  void res.body?.cancel().catch(() => {})
+  const retry = res.headers.get("Retry-After")
+  const delay = retry && /^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry ?? "") - Date.now()
+  const reset = res.headers.get("X-RateLimit-Remaining") === "0"
+    ? Number(res.headers.get("X-RateLimit-Reset")) * 1000 - Date.now() : 0
+  const retryAfterMs = Math.max(Number.isFinite(delay) ? delay : 0, Number.isFinite(reset) ? reset : 0, 0)
+  throw Object.assign(new Error("HTTP " + res.status), { retryAfterMs })
+}
+
+function job(id: string, url: string, parse: (res: Response) => Promise<FeedItem[]>, name = id): FeedJob {
+  return { id, name, async run(validators = {}) {
+    const res = await request(url, validators)
+    const unchanged = res.status === 304
+    return {
+      items: unchanged ? [] : await parse(res),
+      unchanged,
+      etag: res.headers.get("ETag") ?? (unchanged ? validators.etag : undefined),
+      lastModified: res.headers.get("Last-Modified") ?? (unchanged ? validators.lastModified : undefined),
+    }
+  } }
 }
 
 interface HNItem {
   id: number
+  type?: string
   title?: string
   url?: string
   /** Self-post body (Ask/Show HN) — real description text, keyless. */
@@ -40,15 +80,24 @@ interface HNItem {
   score?: number
 }
 
-export async function hackerNews(count = HN_LOOK): Promise<FeedItem[]> {
-  const ids = await fetchJson<number[]>("https://hacker-news.firebaseio.com/v0/topstories.json")
-  const top = ids.slice(0, count)
-  const fetched = await Promise.allSettled(
-    top.map((id) => fetchJson<HNItem>(`https://hacker-news.firebaseio.com/v0/item/${id}.json`)),
-  )
-  return fetched.flatMap((r) => {
-    const v = r.status === "fulfilled" ? r.value : undefined
-    if (!v?.title) return []
+async function hnItems(ids: number[]): Promise<FeedItem[]> {
+  const items: HNItem[] = []
+  let failure: unknown
+  for (let i = 0; i < ids.length; i += 8) {
+    const batch = await Promise.allSettled(ids.slice(i, i + 8).map(async id => {
+      const item = await request(`https://hacker-news.firebaseio.com/v0/item/${id}.json`)
+      return await item.json() as HNItem
+    }))
+    for (const result of batch) {
+      if (result.status === "fulfilled") items.push(result.value)
+      else if (result.reason?.retryAfterMs) throw result.reason
+      else failure = result.reason
+    }
+    if (batch.every(r => r.status === "rejected")) break
+  }
+  if (!items.length && failure) throw failure
+  return items.flatMap(v => {
+    if (!v?.title || v.type === "job") return []
     const selfText = v.text ? stripHtmlTags(decodeEntities(v.text)) : ""
     return [{
       id: `hn-${v.id}`,
@@ -71,8 +120,7 @@ interface DevArticle {
   positive_reactions_count?: number
 }
 
-export async function devTo(count = 30): Promise<FeedItem[]> {
-  const arts = await fetchJson<DevArticle[]>(`https://dev.to/api/articles?per_page=${count}`)
+function devItems(arts: DevArticle[]): FeedItem[] {
   return arts.flatMap((a) => {
     if (!a.title || !a.url) return []
     return [{
@@ -88,6 +136,7 @@ export async function devTo(count = 30): Promise<FeedItem[]> {
 }
 
 interface GitHubSearch {
+  total_count: number
   items: Array<{
     id: number
     full_name: string
@@ -98,13 +147,7 @@ interface GitHubSearch {
   }>
 }
 
-export async function githubTrending(count = 30): Promise<FeedItem[]> {
-  // Trending proxy: repos created in the last 7 days, ranked by stars.
-  const since = new Date(Date.now() - 7 * 86_400_000).toISOString().slice(0, 10)
-  const q = `created:>${since} stars:>50`
-  const data = await fetchJson<GitHubSearch>(
-    `https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&sort=stars&order=desc&per_page=${count}`,
-  )
+function githubItems(data: GitHubSearch): FeedItem[] {
   return data.items.flatMap((r) => {
     const desc = (r.description ?? "").trim()
     // Title stays the bare repo name; the description becomes the context line.
@@ -121,9 +164,15 @@ export async function githubTrending(count = 30): Promise<FeedItem[]> {
   })
 }
 
+/** Independent health and provenance even for two subscriptions on one domain. */
+export function rssProviderId(url: string): string {
+  return "RSS:" + createHash("sha256").update(url.trim()).digest("hex")
+}
+
 /** Generic RSS/Atom channel (also the shape future user-supplied feeds use). */
-export async function rssChannel(source: string, url: string, count = 15): Promise<FeedItem[]> {
-  const feed = await rss.parseURL(url)
+async function rssItems(res: Response, source: string, url: string, count: number): Promise<FeedItem[]> {
+  const feed = await rss.parseString(await res.text())
+  const providerId = source === "RSS" ? rssProviderId(url) : source
   return feed.items.flatMap((e) => {
     const title = e.title?.trim()
     const link = e.link?.trim()
@@ -135,6 +184,7 @@ export async function rssChannel(source: string, url: string, count = 15): Promi
     return [{
       id: `${source.toLowerCase()}-${(e as { id?: string }).id ?? link}`,
       source,
+      providerId,
       title,
       url: link,
       context: useful,
@@ -144,13 +194,100 @@ export async function rssChannel(source: string, url: string, count = 15): Promi
   }).slice(0, count)
 }
 
-export const redditTech = (count = 25) =>
-  rssChannel("R/PROG", "https://www.reddit.com/r/programming/.rss", count)
+function hnJob(count = HN_LOOK): FeedJob {
+  const base = "https://hacker-news.firebaseio.com/v0"
+  // Each poll creates fresh jobs. Keep the ranking stable while slicing this poll's pages.
+  const lists = new Map<string, number[]>()
+  return {
+    ...job("HN", base + "/newstories.json", async res => hnItems((await res.json() as number[]).slice(0, count))),
+    async page(page, mode, knownIds) {
+      if (mode === "wider") return { items: [], hasMore: false }
+      let ids = lists.get(mode)
+      if (!ids) {
+        const list = mode === "popular" ? "topstories" : "newstories"
+        ids = await (await request(`${base}/${list}.json`)).json() as number[]
+        lists.set(mode, ids)
+      }
+      const end = page * PAGE_SIZE
+      const pending = ids.slice(end - PAGE_SIZE, end).filter(id => !knownIds.has(`hn-${id}`))
+      return { items: await hnItems(pending), hasMore: end < ids.length }
+    },
+  }
+}
+
+function devJob(count = PAGE_SIZE): FeedJob {
+  const base = "https://dev.to/api/articles"
+  return {
+    ...job("DEV", `${base}/latest?per_page=${count}`, async res => devItems(await res.json() as DevArticle[])),
+    async page(page, mode, knownIds) {
+      const path = mode === "latest" ? "/latest?" : `?top=${mode === "popular" ? 1 : 3}&`
+      const res = await request(`${base}${path}page=${page}&per_page=${PAGE_SIZE}`)
+      const rows = await res.json() as DevArticle[]
+      return { items: devItems(rows).filter(it => !knownIds.has(it.id)), hasMore: rows.length === PAGE_SIZE }
+    },
+  }
+}
+
+function githubJob(count = PAGE_SIZE): FeedJob {
+  const day = (ms: number) => new Date(ms).toISOString().slice(0, 10)
+  function search(now: number) {
+    const q = `created:>${day(now - 7 * 86_400_000)} stars:>50`
+    return `https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&sort=stars&order=desc&per_page=${count}`
+  }
+  return {
+    id: "GH", name: "GH",
+    run(validators) {
+      const now = Date.now()
+      // GitHub's rolling search has a different URL each UTC day.
+      const sameDay = validators?.lastSuccessAt && day(validators.lastSuccessAt) === day(now)
+      return job("GH", search(now), async res => githubItems(await res.json() as GitHubSearch))
+        .run(sameDay ? validators : undefined)
+    },
+    async page(page, mode, knownIds) {
+      const offset = (page - 1) * count
+      if (mode !== "popular" || offset >= 1000) return { items: [], hasMore: false }
+      const res = await request(`${search(Date.now())}&page=${page}`)
+      const data = await res.json() as GitHubSearch
+      const items = githubItems(data).slice(0, 1000 - offset).filter(it => !knownIds.has(it.id))
+      return { items, hasMore: offset + count < Math.min(data.total_count, 1000) }
+    },
+  }
+}
+
+function rssJob(source: string, url: string, count = 15) {
+  const id = source === "RSS" ? rssProviderId(url) : source
+  let name = source
+  if (source === "RSS") {
+    try { name = "RSS " + new URL(url).host } catch { name = "RSS (bad url)" }
+  }
+  return job(id, url, res => rssItems(res, source, url, count), name)
+}
+
+const redditJob = (count = 25) => rssJob("R/PROG", "https://www.reddit.com/r/programming/.rss", count)
+
+export async function hackerNews(count?: number) { return (await hnJob(count).run()).items }
+export async function devTo(count?: number) { return (await devJob(count).run()).items }
+export async function githubTrending(count?: number) { return (await githubJob(count).run()).items }
+export async function redditTech(count?: number) { return (await redditJob(count).run()).items }
+export async function rssChannel(source: string, url: string, count?: number) {
+  return (await rssJob(source, url, count).run()).items
+}
+
+export function feedJobs(enabled?: Partial<Record<ChannelKey, boolean>>, rssUrls: string[] = []): FeedJob[] {
+  const jobs: FeedJob[] = []
+  if (enabled?.hn !== false) jobs.push(hnJob())
+  if (enabled?.devto !== false) jobs.push(devJob())
+  if (enabled?.github !== false) jobs.push(githubJob())
+  if (enabled?.reddit !== false) jobs.push(redditJob())
+  for (const url of new Set(rssUrls.map(url => url.trim()).filter(Boolean))) jobs.push(rssJob("RSS", url))
+  return jobs
+}
 
 /** Per-channel outcome for diagnostics: a count of 0 with an error means the
  * channel was contacted and failed; Disabled channels are simply absent. */
 export interface ChannelStatus {
   name: string
+  providerId?: string
   count: number
   error?: string
 }
@@ -160,45 +297,27 @@ export interface FetchAllResult {
   status: ChannelStatus[]
 }
 
-/** Fetch the enabled channels; each failure degrades to an empty group AND
- * is reported by name, so a dead channel is visible in the log instead of
- * silently shrinking the ticker. The enabled map comes from the user config
- * — a disabled channel is never even contacted. User RSS URLs always run
- * (they were explicitly subscribed). Free channels ride the same single
- * response (summaries included), so the larger per-page counts cost zero
- * extra requests — only the fill-up rule on the HN page-visit path (index.ts)
- * spends beyond the direct ask. */
+/** Compatibility wrapper for callers that need one combined result.
+ * The daemon uses feedJobs directly so each response can publish immediately. */
 export async function fetchAllFeeds(
   enabled?: Partial<Record<ChannelKey, boolean>>,
   rssUrls: string[] = [],
 ): Promise<FetchAllResult> {
-  const jobs: Array<{ name: string; run: Promise<FeedItem[]> }> = []
-  if (enabled?.hn !== false) jobs.push({ name: "HN", run: hackerNews() })
-  if (enabled?.devto !== false) jobs.push({ name: "DEV", run: devTo() })
-  if (enabled?.github !== false) jobs.push({ name: "GH", run: githubTrending() })
-  if (enabled?.reddit !== false) jobs.push({ name: "R/PROG", run: redditTech() })
-  for (const url of rssUrls)
-    jobs.push({
-      name: (() => {
-        try {
-          return `RSS ${new URL(url).host}`
-        } catch {
-          return "RSS (bad url)"
-        }
-      })(),
-      run: rssChannel("RSS", url),
-    })
-  const results = await Promise.allSettled(jobs.map((j) => j.run))
+  const jobs = feedJobs(enabled, rssUrls)
+  const results = await Promise.allSettled(jobs.map(async j => (await j.run()).items))
   const groups: FeedItem[][] = []
   const status: ChannelStatus[] = []
   results.forEach((r, i) => {
+    const { name, id } = jobs[i]
+    const providerId = id === name ? undefined : id
     if (r.status === "fulfilled") {
       groups.push(r.value)
-      status.push({ name: jobs[i].name, count: r.value.length })
+      status.push({ name, providerId, count: r.value.length })
     } else {
       groups.push([])
       status.push({
-        name: jobs[i].name,
+        name,
+        providerId,
         count: 0,
         error: (r.reason as Error)?.message ?? String(r.reason),
       })

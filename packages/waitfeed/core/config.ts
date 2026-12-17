@@ -51,12 +51,12 @@ export function channelForSource(source: string): ChannelKey | undefined {
  * - show: legacy alias of auto. It can NEVER pin the card at idle — it is
  *   kept only for the ephemeral per-turn override the OpenCode TUI writes
  *   and for older config files. Every host is quiet at idle, always.
- * Each host (OpenCode, Claude Code, AGY) can toggle its visibility independently. */
+ * Each host (OpenCode, Claude Code, AGY, Codex CLI) can toggle its visibility independently. */
 export type NewsMode = "auto" | "show" | "hide"
 export const NEWS_MODES: readonly NewsMode[] = ["auto", "show", "hide"]
 
-export type HostId = "opencode" | "claude" | "agy"
-export const HOST_IDS: readonly HostId[] = ["opencode", "claude", "agy"]
+export type HostId = "opencode" | "claude" | "agy" | "codex"
+export const HOST_IDS: readonly HostId[] = ["opencode", "claude", "agy", "codex"]
 
 export interface WaitFeedConfig {
   /** False until the user's first keypress inside /feed marks setup complete. */
@@ -75,7 +75,7 @@ export interface WaitFeedConfig {
   newsModes?: Partial<Record<HostId, NewsMode>>
 }
 
-/** Resolves the effective NewsMode for a specific host (OpenCode, Claude, AGY).
+/** Resolves the effective NewsMode for a specific host (OpenCode, Claude, AGY, Codex CLI).
  * Prioritizes the host's independent mode; falls back to the shared newsMode. */
 export function getHostNewsMode(cfg: WaitFeedConfig | null | undefined, host: HostId): NewsMode {
   if (!cfg) return "auto"
@@ -97,7 +97,7 @@ export function setHostNewsMode(cfg: WaitFeedConfig, host: HostId, mode: NewsMod
   }
 }
 
-/** The ONE visibility rule all three hosts apply: the card rides the agent's
+/** The ONE visibility rule all hosts apply: the card rides the agent's
  * state — busy while not waiting on the user — and only `hide` forces it off
  * mid-run. Nothing can pin it on at idle: `show` is a legacy alias of `auto`,
  * so the idle terminal is always the host's own. Pure, so config and every

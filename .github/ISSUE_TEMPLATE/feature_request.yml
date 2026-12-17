@@ -26,6 +26,7 @@ body:
         - OpenCode
         - Claude Code
         - Google Antigravity (AGY)
+        - Codex CLI
         - The `waitfeed` CLI
         - New host
         - Not host-specific

@@ -14,24 +14,25 @@
     "url": "https://github.com/faizjamadar18/waitfeed/issues"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=26"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build:agy": "esbuild packages/waitfeed/agy/src/scheduler.ts packages/waitfeed/agy/src/statusline.ts --bundle --platform=node --format=esm --banner:js=\"import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);\" --outdir=packages/waitfeed/agy/dist --out-extension:.js=.mjs --log-level=warning",
     "build:claude": "esbuild packages/waitfeed/claude/src/scheduler.ts --bundle --platform=node --format=esm --banner:js=\"import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);\" --outdir=packages/waitfeed/claude/dist --out-extension:.js=.mjs --log-level=warning",
-    "pretest": "npm run -s build:agy && npm run -s build:claude",
+    "pretest": "npm run -s build:agy && npm run -s build:claude && npm run -s build:codex",
     "test": "vitest run",
     "preview": "cd packages/waitfeed && npm pack --dry-run",
     "init": "node packages/waitfeed/bin.mjs",
     "waitfeed": "node packages/waitfeed/bin.mjs",
     "frontend:dev": "npm --prefix frontend run dev",
     "frontend:lint": "npm --prefix frontend run lint",
-    "frontend:build": "npm --prefix frontend run build"
+    "frontend:build": "npm --prefix frontend run build",
+    "build:codex": "esbuild packages/waitfeed/codex/src/scheduler.ts packages/waitfeed/codex/src/statusline.ts --bundle --platform=node --format=esm --banner:js=\"import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);\" --outdir=packages/waitfeed/codex/dist --out-extension:.js=.mjs --log-level=warning"
   },
   "devDependencies": {
-    "@types/node": "^20",
-    "esbuild": "^0.25.12",
+    "@types/node": "26.6.12",
+    "esbuild": "0.28.2",
     "typescript": "^5.6.0",
     "vitest": "^4.1.12"
   }

@@ -40,5 +40,6 @@ desktop.ini
 scratch/
 
 # Local-only working files
+/build.md
 launch-video.md
 launch video.md

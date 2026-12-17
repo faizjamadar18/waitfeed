@@ -9,9 +9,9 @@
 
 > While your AI coding agent works, a slim news ticker appears in your
 > terminal — above the prompt in **OpenCode** and **Claude Code**, in the
-> **Google Antigravity** statusline.
+> **Google Antigravity** and **Codex CLI** status lines.
 > It's gone the moment the agent stops — which is when you start typing.
-> `/feed` opens a fullscreen reader.
+> In OpenCode and Claude Code, `/feed` opens a fullscreen reader.
 > One key hides the card while the agent works (`Ctrl+O` in OpenCode,
 > `Ctrl+N` in Claude Code; `npx waitfeed toggle` anywhere). **100% local.
 > No ads, no accounts, no server, no API keys.**
@@ -30,7 +30,7 @@ it doesn't, and nothing ever leaves your machine.
 npx waitfeed init
 ```
 
-The wizard detects which of the three agents are installed and wires each
+The wizard detects which of the four agents are installed and wires each
 one — staging self-contained bundles and writing each host's config
 (idempotent; re-running never duplicates). Prefer by hand?
 
@@ -44,6 +44,8 @@ one — staging self-contained bundles and writing each host's config
   [`packages/waitfeed/claude/README.md`](packages/waitfeed/claude/README.md))
 - **Antigravity** — the wizard stages the statusline bundles and plugin
   config for `agy`
+- **Codex CLI** — select Codex CLI in the wizard and restart Codex.
+  If you already use a custom footer, choose WaitFeed in `/statusline`.
 
 ## Uninstall
 
@@ -67,15 +69,16 @@ npm package and never touches the agent integrations — that is what
 | OpenCode | above the prompt | headline + the feed's own description + origin link | `/feed` fullscreen reader — j/k move, Enter opens the link, keys 1–4 toggle channels |
 | Claude Code | band above the prompt | headline + feed description + origin link | `/feed` pane — arrows move, Enter opens the link; channel toggles via `config.json` |
 | Antigravity (AGY) | agent statusline | headline + feed description + origin link | channel toggles via `config.json` |
+| Codex CLI | custom status line | headline + description + score + link | `npx waitfeed toggle codex` |
 
 - **Show or hide it on demand.** While the agent works, one action flips the
   card: **`Ctrl+O`** in OpenCode, **`Ctrl+N`** in Claude Code, and
   **`npx waitfeed hide` / `show` / `toggle`** from any shell. Dismiss the
   ticker to focus on code — even mid-run — and bring it back. Nothing
   renders at idle on any host, so the terminal is your own between turns.
-- **One data dir, every agent.** All adapters read the same
-  `~/.config/waitfeed/cache.json`; one fetch pipeline feeds every agent on
-  the machine, and a channel disabled anywhere is disabled everywhere.
+- **One data directory for every agent.** Node.js 26 LTS provides SQLite.
+  WaitFeed stores news and display history in `~/.config/waitfeed/waitfeed.db`.
+  All four hosts share the same local news sequence.
 - **Busy means news, idle means nothing.** The card shows only while the
   agent executes — instant on Enter, gone on turn end, Esc, or a
   wait-on-the-user. Two Claude windows never wake each other up.
@@ -93,12 +96,15 @@ Configuration is deliberately small — one file, `~/.config/waitfeed/config.jso
 | `rssUrls` | `[]` | your own RSS/Atom feeds (max 10; always run, `RSS` badge) |
 | `dwellSeconds` | `20` | card hold time during a run (5–120s) |
 | `newsMode` | `"auto"` | `"auto"` follows the agent, `"hide"` forces the card off even mid-run; `"show"` is a legacy alias of `"auto"`. Nothing renders at idle |
-| `newsModes` | — | optional per-host overrides (`opencode`/`claude`/`agy`), written by `npx waitfeed hide <host>` |
+| `newsModes` | — | optional per-host overrides (`opencode`/`claude`/`agy`/`codex`), written by `npx waitfeed hide <host>` |
 
-**Honest limits:** items whose fetched description is too thin are dropped
-rather than padded out with filler; a dead channel never empties the
-rotation, since recent items are carried for 36 hours; the first run stays
-honestly empty for a few seconds until the first fetch lands.
+WaitFeed checks popular Hacker News and DEV stories and star-ranked GitHub
+repositories first. It checks for new hits and looks deeper in the rankings
+when the queue runs low. Reddit and custom RSS feeds keep their usual order
+at fetch time. The ticker shows the newest queued stories first.
+
+SQLite remembers completed displays for seven days. If every available
+story has played, the ticker waits for new material.
 
 The full manual (per-host behavior, dependency notes) ships with the
 package: [`packages/waitfeed/README.md`](packages/waitfeed/README.md), also
@@ -106,18 +112,24 @@ shown on [npm](https://www.npmjs.com/package/waitfeed).
 
 ## How it works
 
+One local background process shares downloads and the current headline across
+working sessions. The timer pauses when all agents go idle. Antigravity joins
+the current headline when its statusline redraws.
+
 ```
  Hacker News · dev.to · GitHub · Reddit · your RSS
-     │  fetch → enrich → drop junk      (cycle lock serializes hosts)
+     │  fetch → enrich → drop junk      (SQLite coordinates refreshes)
      ▼
- ~/.config/waitfeed/cache.json        ◄── the only shared state
+ ~/.config/waitfeed/waitfeed.db
+     │  publish cache.json and reader-state.json for display
      │
      ├─ opencode/   OpenTUI Solid slot renders the cards; /feed reader
      ├─ claude/ · claude-mod/
      │              the mod draws the card in the band above the prompt
      │              (only while Claude works — the host's own isWorking) and
-     │              the /feed reader pane; claude/ runs the data cycle
-     └─ agy/        statusline renders the card from the agent_state JSON
+     │              the /feed reader pane; claude/ contacts the daemon
+     ├─ agy/        statusline renders the card from the agent_state JSON
+     └─ codex/      local MCP provider serves the current story to Codex CLI
 ```
 
 Design decisions worth reading the code for:
@@ -137,7 +149,7 @@ Design decisions worth reading the code for:
 ```
 packages/waitfeed/     the npm package — publish root (package.json, LICENSE)
   core/                host-agnostic pipeline & rendering decisions
-  opencode/ · claude/ · claude-mod/ · agy/   the host adapters
+  opencode/ · claude/ · claude-mod/ · agy/ · codex/   the host adapters
   bin.mjs              `npx waitfeed init` onboarding wizard
 tests/                 11 suites: unit + built-bundle E2E (plain Node spawns)
 frontend/              the Next.js landing page (links here from hero & navbar)
@@ -163,16 +175,15 @@ follows the [Contributor Covenant](CODE_OF_CONDUCT.md).
 
 ## Privacy
 
-Everything lives locally in `~/.config/waitfeed/`. The only network calls
-are to the feed URLs you keep enabled: a 30-minute baseline, plus an early
-refill when you're down to your last few unread headlines (never more than
-once a minute). No telemetry,
-no accounts, no server — the CLI talks only to feeds and your local hosts'
-config.
+Everything lives locally in `~/.config/waitfeed/`. The daemon contacts
+enabled feeds and can visit linked pages for missing descriptions. It checks
+Hacker News every 5 minutes, Reddit and RSS every 10, DEV every 15 and
+GitHub every 30 while active. With fewer than five upcoming stories it can
+check sooner, at most once per minute per feed. No telemetry or accounts.
 
 WaitFeed is an independent open-source project and is not affiliated with
-OpenCode, Anthropic, or Google. It uses OpenCode's public plugin API and
-Claude Code's mods/hooks interface.
+OpenCode, Anthropic, Google, or OpenAI. It uses OpenCode's public plugin API,
+Claude Code's mods/hooks interface, and the Antigravity and Codex CLI status lines.
 
 ## License
 

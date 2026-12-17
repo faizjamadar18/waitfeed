@@ -20,6 +20,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { spawnSync } from "node:child_process"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { stopDaemon } from "../packages/waitfeed/core/daemon-client"
 
 const PKG = join(import.meta.dirname, "..", "packages", "waitfeed")
 const AGY = join(PKG, "agy")
@@ -228,11 +229,37 @@ describe.skipIf(!distReady)("built bundles (pretest artifacts)", () => {
     }
   })
 
+  it("identified sessions join the shared card on redraw without advancing the local clock", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "waitfeed-agy-"))
+    try {
+      const cache = JSON.parse(CACHED)
+      cache.fetchedAt = Date.now()
+      cache.items[0].time = cache.fetchedAt - 60_000
+      cache.items[1].time = cache.fetchedAt - 120_000
+      await writeFile(join(dir, "cache.json"), JSON.stringify(cache))
+      const local = JSON.stringify({ ticks: 1, windowStart: Date.now(), card: cache.items[1] })
+      await writeFile(join(dir, "agy-rotation.json"), local)
+      for (const id of [{ conversation_id: "one" }, { session_id: "two" }]) {
+        const busy = runStatusline(dir, JSON.stringify({ ...id, agent_state: "tool_use" }))
+        expect(busy.stdout).toContain("Alpha headline")
+        expect(runStatusline(dir, JSON.stringify({ ...id, agent_state: "idle" })).stdout).toBe("")
+      }
+      expect(await readFile(join(dir, "agy-rotation.json"), "utf8")).toBe(local)
+    } finally {
+      await stopDaemon(dir)
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it("E2E — redraws inside one dwell window show the SAME card (no random flicker)", async () => {
     const dir = await mkdtemp(join(tmpdir(), "waitfeed-agy-"))
     try {
       await writeFile(join(dir, "cache.json"), CACHED, "utf8")
       const first = runStatusline(dir, WORKING)
+      // A refresh can evict the first item while its card is on screen.
+      const refreshed = JSON.parse(CACHED)
+      refreshed.items.shift()
+      await writeFile(join(dir, "cache.json"), JSON.stringify(refreshed))
       const second = runStatusline(dir, WORKING) // AGY repaints milliseconds later
       expect(first.status).toBe(0)
       expect(second.status).toBe(0)
@@ -250,13 +277,15 @@ describe.skipIf(!distReady)("built bundles (pretest artifacts)", () => {
     try {
       await writeFile(join(dir, "cache.json"), CACHED, "utf8")
       // Simulate a long silent phase: the last window opened over one dwell ago.
-      const stale = JSON.stringify({ ticks: 0, windowStart: Date.now() - 25_000 })
+      const stale = JSON.stringify({ ticks: 0, windowStart: Date.now() - 25_000, card: JSON.parse(CACHED).items[0] })
       await writeFile(join(dir, "agy-rotation.json"), stale, "utf8")
       const res = runStatusline(dir, WORKING)
       expect(res.status).toBe(0)
       expect(res.stdout ?? "").toContain("Beta headline")
       const dwell = JSON.parse(await readFile(join(dir, "agy-rotation.json"), "utf8")) as { ticks: number }
       expect(dwell.ticks).toBe(1)
+      const history = JSON.parse(await readFile(join(dir, "reader-state.json"), "utf8"))
+      expect(Object.keys(history.glanced)).toEqual(["https://e.com/a"])
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -335,7 +364,10 @@ describe.skipIf(!distReady)("built bundles (pretest artifacts)", () => {
       })
       expect(res.status).toBe(0)
       expect(res.stderr).not.toContain("Dynamic require")
+      expect(existsSync(join(dir, "waitfeed.db"))).toBe(true)
+      expect(runStatusline(dir, WORKING).stdout).toContain("Fresh item")
     } finally {
+      await stopDaemon(dir)
       await rm(dir, { recursive: true, force: true })
     }
   })

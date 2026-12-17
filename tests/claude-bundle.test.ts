@@ -15,6 +15,7 @@ import { describe, expect, it } from "vitest"
 import { existsSync } from "node:fs"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { spawnSync } from "node:child_process"
+import { stopDaemon } from "../packages/waitfeed/core/daemon-client"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -58,16 +59,47 @@ describe.skipIf(!distReady)("built Claude bundle (pretest artifact)", () => {
       expect(res.status).toBe(0)
       expect(res.stderr).not.toContain("Dynamic require")
     } finally {
+      await stopDaemon(dir)
       await rm(dir, { recursive: true, force: true })
     }
   })
 
-  it("E2E — an unexpected argument never crashes the runner", () => {
-    const bad = spawnSync(process.execPath, [SCHEDULER_BUNDLE, "--unknown-flag", "x"], {
-      input: "",
-      encoding: "utf8",
-      timeout: 10_000,
-    })
-    expect(bad.status).toBe(0)
+  it("records a displayed article without starting a news refresh or dropping other marks", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "waitfeed claude reader "))
+    try {
+      const path = join(dir, "reader-state.json")
+      const previous = "https://example.com/one"
+      const key = "https://example.com/Two?id=AbC"
+      const at = Date.now()
+      await writeFile(path, JSON.stringify({ glanced: { [previous]: at } }))
+      await writeFile(join(dir, "cache.json"), JSON.stringify({ items: [{ id: "x" }], fetchedAt: at }))
+      const res = spawnSync(process.execPath, [SCHEDULER_BUNDLE, "--mark-displayed", "--data-dir", dir], {
+        input: key,
+        encoding: "utf8",
+        timeout: 10_000,
+      })
+      expect(res.status).toBe(0)
+      expect(res.stdout).toBe("")
+      expect(JSON.parse(await readFile(path, "utf8"))).toEqual({
+        glanced: { [previous]: at, [key]: expect.any(Number) },
+      })
+      expect(existsSync(join(dir, "probe.log"))).toBe(false)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("E2E — an unexpected argument never crashes the runner", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "waitfeed-claude-unknown-"))
+    try {
+      const bad = spawnSync(process.execPath, [SCHEDULER_BUNDLE, "--unknown-flag", "x", "--data-dir", dir], {
+        input: "",
+        encoding: "utf8",
+        timeout: 10_000,
+      })
+      expect(bad.status).toBe(0)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
