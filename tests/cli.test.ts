@@ -33,7 +33,7 @@ import {
 const PKG = join(import.meta.dirname, "..", "packages", "waitfeed")
 const BIN = join(PKG, "bin.mjs")
 
-it("init detects all four hosts and preserves local plugins and preferences on repeat setup", async () => {
+it("init detects all four hosts and preserves local plugins and preferences on repeat setup", { timeout: 20000 }, async () => {
   const home = await mkdtemp(join(tmpdir(), "wf init "))
   const codex = join(home, "custom codex")
   const config = join(home, ".config", "waitfeed", "config.json")

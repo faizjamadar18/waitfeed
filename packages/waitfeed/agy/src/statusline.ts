@@ -27,6 +27,7 @@ import { getHostNewsMode, loadConfig, newsVisible } from "../../core/config"
 import { requestFeed } from "../../core/daemon-client"
 import { readCacheDoc } from "../../core/pipeline"
 import { itemKey } from "../../core/item-key"
+import { loadReaderState } from "../../core/reader-state"
 import { recordMarks } from "../../core/storage"
 import type { FeedItem } from "../../core/types"
 import { preferredSource } from "../../core/ticker"
@@ -153,12 +154,17 @@ export async function main(argv: string[]): Promise<void> {
   const shared = state.id
     ? await requestFeed(dir, { host: "agy", id: state.id, state: visible ? "working" : "idle" }).catch(() => null)
     : null
-  if (shared && (!visible || !shared.current)) return
+  if (state.id && (!visible || (shared && !shared.current))) return
   const dwellFile = join(dir, "agy-rotation.json")
-  const dwell: DwellState = shared ? { ticks: 0, windowStart: 0 } : await readDwellState(dwellFile)
+  const dwell: DwellState = state.id ? { ticks: 0, windowStart: 0 } : await readDwellState(dwellFile)
   const cache = shared?.current
     ? { items: [shared.current], summaries: {}, llmUnavailable: true, fetchedAt: 0 }
     : (await readCacheDoc(join(dir, "cache.json")).catch(() => null))?.cache ?? null
+  // A slow daemon startup must not resume an older, anonymous session's clock.
+  if (state.id && !shared && cache) {
+    const history = await loadReaderState(join(dir, "reader-state.json"))
+    cache.items = cache.items.filter(item => !history.glanced[itemKey(item)])
+  }
   const now = Date.now()
   const dwellMs = cfg?.dwellSeconds ? cfg.dwellSeconds * 1000 : AGY_DWELL_DEFAULT_MS
   // Preserve this card through a feed replacement, respecting source toggles.
@@ -177,11 +183,11 @@ export async function main(argv: string[]): Promise<void> {
     host: "agy",
   })
   const card = out.rows.length ? pickAgyCard(cache?.items ?? [], out.ticks, cfg) : undefined
-  if (!shared && (out.windowStart !== dwell.windowStart || card?.id !== dwell.card?.id)) {
+  if (!state.id && (out.windowStart !== dwell.windowStart || card?.id !== dwell.card?.id)) {
     await writeDwellState(dwellFile, { ticks: out.ticks, windowStart: out.windowStart, card })
     // A late redraw can jump several ticks. Only the previous card was
     // actually shown. Clear it on idle so that idle time cannot mark it.
-    if (!state.id && dwell.card?.url && dwell.windowStart > 0 && now - dwell.windowStart >= dwellMs) {
+    if (dwell.card?.url && dwell.windowStart > 0 && now - dwell.windowStart >= dwellMs) {
       const at = dwell.windowStart + dwellMs
       await recordMarks(dir, { glanced: { [itemKey(dwell.card)]: at } }, 0).catch(() => {
         // A busy database should never hold up or blank the statusline.

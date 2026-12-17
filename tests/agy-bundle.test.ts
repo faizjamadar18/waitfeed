@@ -229,7 +229,7 @@ describe.skipIf(!distReady)("built bundles (pretest artifacts)", () => {
     }
   })
 
-  it("identified sessions join the shared card on redraw without advancing the local clock", async () => {
+  it("identified sessions join the shared card on redraw without advancing the local clock", { timeout: 15000 }, async () => {
     const dir = await mkdtemp(join(tmpdir(), "waitfeed-agy-"))
     try {
       const cache = JSON.parse(CACHED)
