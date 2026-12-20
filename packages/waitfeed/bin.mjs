@@ -3,7 +3,7 @@
 /**
  * WaitFeed CLI — onboarding wizard + removal (npx waitfeed init | remove)
  *
- * 100% local, zero-backend, keyless setup for AI coding agents.
+ * Keyless setup for AI coding agents.
  * Supports OpenCode, Google Antigravity, Claude Code and Codex CLI.
  */
 
@@ -733,6 +733,12 @@ async function writeUserSettings(dir, config) {
   return path
 }
 
+function setupBackend(path, saved) {
+  if (process.argv.slice(3).includes("--local")) return false
+  if (process.argv.slice(3).includes("--hosted")) return true
+  return !existsSync(path) || saved.backend === true
+}
+
 async function saveWaitFeedUserConfig(sources, customDir) {
   const dir = customDir || join(homedir(), ".config", "waitfeed")
   const configPath = join(dir, "config.json")
@@ -747,6 +753,7 @@ async function saveWaitFeedUserConfig(sources, customDir) {
     dwellSeconds: 12,
     newsMode: "auto",
     ...saved,
+    backend: setupBackend(configPath, saved),
     setupDone: true,
     sources: { ...publishers, ...sources },
   })
@@ -1175,7 +1182,7 @@ async function runInit() {
     {
       key: "claude",
       name: "Claude Code",
-      desc: "Above-prompt card + /feed pane",
+      desc: "Below-prompt card + /feed pane",
       enabled: defaultClaude,
     },
     {
@@ -1205,11 +1212,17 @@ async function runInit() {
   console.log(`  ${c.cyan}◇${c.reset} ${c.bold}Which news channels would you like in your rotation?${c.reset}`)
   const dataDir = join(homedir(), ".config", "waitfeed")
   const saved = await setupSettings(join(dataDir, "config.json"))
-  const channels = saved.backend === true ? [...CHANNELS, ...BACKEND_CHANNELS] : CHANNELS
+  const hosted = setupBackend(join(dataDir, "config.json"), saved)
+  if (hosted) {
+    console.log("  Hosted feed shares a random device ID, selected sources and story IDs with WaitFeed.")
+    console.log("  For direct feeds instead, cancel and run npx waitfeed init --local.")
+  }
+  const channels = hosted ? [...CHANNELS.filter(ch => ch.key !== "reddit"), ...BACKEND_CHANNELS] : CHANNELS
   const sources = await promptMultiSelect({
     hint: "(Use ↑/↓ to navigate • Space to select/unselect • Enter to confirm)",
     items: channels.map(item => ({ ...item, enabled: saved.sources?.[item.key] ?? item.enabled })),
   })
+  if (hosted) sources.reddit = false
   const enabledChannelNames = channels.filter((ch) => sources[ch.key]).map((ch) => ch.name)
   console.log(
     `  ${c.green}◆${c.reset} Active channels: ${c.white}${enabledChannelNames.join(", ") || "None (news off)"}${c.reset}`
@@ -1254,7 +1267,7 @@ async function runInit() {
     console.log(`  ${c.dim}│  │${c.reset}    ${c.dim}full test suites without human intervention.               │${c.reset}`)
     console.log(`  ${c.dim}│  │${c.reset}    ${c.dim}> ${c.cyan}swebench.com${c.reset}${c.dim}                                             │${c.reset}`)
     console.log(`  ${c.dim}│  └───────────────────────────────────────────────────────────────┘${c.reset}`)
-    console.log(`  ${c.dim}│  ▸ Above the prompt in OpenCode / Claude Code · AGY / Codex status line${c.reset}`)
+    console.log(`  ${c.dim}│  ▸ Above the prompt in OpenCode · Claude / AGY / Codex status line${c.reset}`)
   }
 
   console.log()
@@ -1309,7 +1322,9 @@ function printHelp() {
   ${c.bold}WaitFeed${c.reset} - Make Every Agent Wait Count
 
   ${c.bold}Usage:${c.reset}
-    npx waitfeed init      Run the interactive setup wizard
+    npx waitfeed init      Set up WaitFeed (hosted for new installs)
+    npx waitfeed init --local   Fetch directly from news sites
+    npx waitfeed init --hosted  Use the WaitFeed news service
     npx waitfeed remove    Remove WaitFeed from every agent and delete its data
     npx waitfeed show      Resume the news card (it shows while the agent works)
     npx waitfeed hide      Hide the news card (even while the agent works)

@@ -43,7 +43,8 @@ function story(row: unknown, enabled: string[]): BackendStory {
 
 export function backendOrigin(): string {
   const base = process.env.WAITFEED_BACKEND_URL?.trim()
-  if (!base) return "http://127.0.0.1:3001"
+  if (!base) return "https://waitfeed-backend.onrender.com"
+  if (base === "http://127.0.0.1:3001") return base
   const url = URL.parse(base)
   if (!url || !/^https:\/\/[^/?#@\\\s]+\/?$/i.test(base)) {
     throw new Error("WAITFEED_BACKEND_URL must be an HTTPS origin without credentials or a path")

@@ -56,7 +56,7 @@ it("sends only device, sources and progress and keeps ranked stories and all bad
   const input = { ...progress, privatePath: dir }
   const result = await requestFeed(dir, sources, input, signal)
   const [url, options] = fetcher.mock.calls[0]
-  expect(url).toBe("http://127.0.0.1:3001/v1/feed")
+  expect(url).toBe("https://waitfeed-backend.onrender.com/v1/feed")
   expect(options).toMatchObject({ method: "POST", redirect: "error", signal })
   expect(new Headers(options.headers).get("content-type")).toBe("application/json")
   const deviceId = await readFile(join(dir, "device-id"), "utf8")

@@ -13,7 +13,7 @@ const cfg = { ...DEFAULT_CONFIG, backend: true, sources: { hn: true, github: fal
 let dir: string
 let now: number
 beforeEach(() => {
-  vi.stubEnv("WAITFEED_BACKEND_URL", undefined)
+  vi.stubEnv("WAITFEED_BACKEND_URL", "http://127.0.0.1:3001")
   dir = mkdtempSync(join(tmpdir(), "waitfeed-refill-"))
   now = Date.now()
 })
@@ -80,7 +80,7 @@ it("refreshes on origin changes without sending the previous server's IDs or los
   vi.stubEnv("WAITFEED_BACKEND_URL", "https://feed.example.org")
   make(send).update(cfg, true)
   expect(send).toHaveBeenCalledTimes(1)
-  vi.stubEnv("WAITFEED_BACKEND_URL", undefined)
+  vi.stubEnv("WAITFEED_BACKEND_URL", "http://127.0.0.1:3001")
   const local = make(send)
   expect(local.update(cfg, true).current?.id).toBe("hn-2")
   expect(send.mock.calls[1][2]).toEqual({ displayedIds: [], playingId: null, waitingIds: [] })

@@ -39,8 +39,8 @@ it("fresh init stays offline and repeat setup retires an existing daemon even wi
   const dir = join(home, ".config", "waitfeed")
   const config = join(dir, "config.json")
   const env = { ...process.env, USERPROFILE: home, HOME: home, CODEX_HOME: join(home, ".codex") }
-  const init = () => {
-    const result = spawnSync(process.execPath, [BIN, "init"], { env, encoding: "utf8" })
+  const init = (...flags: string[]) => {
+    const result = spawnSync(process.execPath, [BIN, "init", ...flags], { env, encoding: "utf8" })
     expect(result.status, result.stderr).toBe(0)
     expect(result.stdout).not.toContain("setup skipped")
     return result.stdout
@@ -49,9 +49,13 @@ it("fresh init stays offline and repeat setup retires an existing daemon even wi
     for (const path of [".config/opencode", ".gemini", ".claude", ".codex"]) {
       await mkdir(join(home, path), { recursive: true })
     }
-    expect(init()).not.toContain("TechCrunch")
+    expect(init()).toContain("random device ID")
     const defaults = JSON.parse(await readFile(config, "utf8"))
-    expect(defaults.sources).toEqual({ hn: true, devto: true, github: true, reddit: true })
+    expect(defaults.backend).toBe(true)
+    expect(defaults.sources).toEqual({ hn: true, devto: true, github: true, reddit: false, techcrunch: false, theverge: false })
+    expect(init("--local")).not.toContain("random device ID")
+    expect(JSON.parse(await readFile(config, "utf8")).backend).toBe(false)
+    expect(init("--hosted")).toContain("random device ID")
     expect(existsSync(join(dir, "waitfeed.db"))).toBe(false)
     const sources = { hn: false, devto: false, github: false, reddit: false }
     await writeFile(config, JSON.stringify({ ...defaults, sources, backend: true }))
@@ -244,6 +248,10 @@ describe("Config writers in isolated environments", () => {
         newsMode: string
       }
       expect(data.setupDone).toBe(true)
+      expect(data).toMatchObject({ backend: true })
+      await writeFile(saved, JSON.stringify({ setupDone: true }))
+      await saveWaitFeedUserConfig({ hn: true }, dir)
+      expect(JSON.parse(await readFile(saved, "utf8")).backend).toBeFalsy()
       expect(data.sources.hn).toBe(true)
       expect(data.sources.devto).toBe(false)
       expect(data).not.toHaveProperty("rssUrls")
