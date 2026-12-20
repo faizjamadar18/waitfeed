@@ -77,7 +77,7 @@ npm --prefix backend run collect -- HN "The Verge"  # only these two
 Each run checks only sources that are due, saves up to 30 stories per
 source and exits. PostgreSQL keeps one copy of a link with each source's
 own score. Headlines are saved before any optional page previews. There is
-no background timer. The feed endpoint runs on localhost only.
+no background timer. The server listens on localhost by default.
 
 The minimum wait is 5 minutes for Hacker News (`HN`), 15 for DEV.to
 (`DEV`), 30 for GitHub (`GH`) and 10 each for `TechCrunch` and `The Verge`.
@@ -149,13 +149,31 @@ The daemon uses your existing news choices. With backend mode on, the setup
 wizard also offers TechCrunch and The Verge. You can also set
 `"techcrunch": true` or `"theverge": true` inside `sources`.
 The server skips Reddit until approved. Only the random computer ID,
-selected sites and story IDs go to the local server.
+selected sites and story IDs go to the configured server.
 
 During work the daemon asks for more when fewer than three stories are
 waiting. After a break it checks again if the batch is at least 15 minutes
 old. New stories go behind the waiting ones. SQLite keeps up to 90 stories
 including recent displays. If the server is offline, playback continues
 with usable saved stories. The ticker hides when the queue runs out.
+
+### Try the backend on Render
+
+1. Apply the Prisma migrations to Neon before deploying. The Render build
+   generates the Prisma client and leaves the database schema alone.
+2. In Render, choose **New → Blueprint** and connect the repository on
+   `main`. Keep `render.yaml` at the repository root. The server imports
+   shared code from outside `backend/`.
+3. Enter the pooled Neon `DATABASE_URL` and the Upstash REST values
+   `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` in Render.
+   Review the single free Singapore web service and deploy.
+4. Open `/health` on the service URL. An `OK` confirms the server is up.
+   Test a feed request separately to check the database and Redis.
+5. For a hosted trial, use the updated scheduler with `"backend": true`.
+   Set `WAITFEED_BACKEND_URL` to the public HTTPS origin without a path
+   in the environment that starts the shared daemon. Restart the daemon
+   after changing this value. Unset it to use the localhost server again.
+   Keep all database and Redis credentials off the client.
 
 ### Compare story order
 

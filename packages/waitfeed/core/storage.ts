@@ -313,15 +313,26 @@ function clearBackendOrder(db: DatabaseSync): boolean {
 export function useLocalFeed(dir: string): void {
   withStore(dir, db => {
     if (!clearBackendOrder(db)) return
+    // Local mode removes the selection that identifies the owner of these IDs.
+    db.exec("DELETE FROM backend_articles")
     // The old validators describe a local batch that has been replaced.
     db.exec("DELETE FROM provider_state")
   })
 }
 
-export function backendSnapshot(dir: string) {
+function serverPrefix(selection: string) {
+  return selection.slice(0, selection.indexOf("|") + 1)
+}
+
+export function backendSnapshot(dir: string, requestedSelection?: string) {
   return withStore(dir, db => {
     const snapshot = readSnapshot(db)
     const state = db.prepare("SELECT selection FROM feed_state").get()!
+    // Numeric IDs only mean something on their original server. Keep the
+    // article links, queue positions and display history when switching.
+    if (requestedSelection !== undefined && serverPrefix(String(state.selection ?? "")) !== serverPrefix(requestedSelection)) {
+      db.exec("UPDATE backend_articles SET server_id=NULL WHERE server_id IS NOT NULL")
+    }
     const serverIds = new Map<string, number>()
     for (const row of db.prepare("SELECT * FROM backend_articles WHERE position IS NOT NULL AND server_id IS NOT NULL ORDER BY position").all()) {
       serverIds.set(String(row.article_key), Number(row.server_id))

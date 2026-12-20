@@ -13,10 +13,15 @@ const cfg = { ...DEFAULT_CONFIG, backend: true, sources: { hn: true, github: fal
 let dir: string
 let now: number
 beforeEach(() => {
+  vi.stubEnv("WAITFEED_BACKEND_URL", undefined)
   dir = mkdtempSync(join(tmpdir(), "waitfeed-refill-"))
   now = Date.now()
 })
-afterEach(() => rmSync(dir, { recursive: true, force: true }))
+afterEach(() => {
+  vi.unstubAllEnvs()
+  vi.restoreAllMocks()
+  rmSync(dir, { recursive: true, force: true })
+})
 function story(serverId: number, age = 0) {
   return { serverId, item: { id: "hn-" + serverId, title: "Story " + serverId, source: "HN",
     url: "https://example.org/" + serverId, time: now - age } }
@@ -55,6 +60,32 @@ it("ignores idle refreshes and shares one backend request across the four host c
     await stopped
     vi.unstubAllGlobals()
   }
+})
+
+it("refreshes on origin changes without sending the previous server's IDs or losing local progress", async () => {
+  saveBackend(dir, [1, 2, 3, 4, 5].map(id => story(id)), "HN", now)
+  await recordMarks(dir, { glanced: { [story(1).item.url]: now } })
+  const send = vi.fn<typeof requestFeed>().mockResolvedValue({
+    stories: [{ ...story(6), serverId: 1 }, { ...story(1), serverId: 7 }], historySaved: true,
+  })
+  const timeout = vi.spyOn(AbortSignal, "timeout")
+  vi.stubEnv("WAITFEED_BACKEND_URL", "https://feed.example.org/")
+  const poller = make(send)
+  expect(poller.update(cfg, true).current?.id).toBe("hn-2")
+  expect(send.mock.calls[0][2]).toEqual({ displayedIds: [], playingId: null, waitingIds: [] })
+  expect(timeout).toHaveBeenCalledWith(90_000)
+  await vi.waitFor(() => expect(poller.busy).toBe(false))
+  expect(saved()).toEqual(["hn-1", "hn-2", "hn-3", "hn-4", "hn-5", "hn-6"])
+  expect(backendSnapshot(dir).displayedIds).toEqual([7])
+  vi.stubEnv("WAITFEED_BACKEND_URL", "https://feed.example.org")
+  make(send).update(cfg, true)
+  expect(send).toHaveBeenCalledTimes(1)
+  vi.stubEnv("WAITFEED_BACKEND_URL", undefined)
+  const local = make(send)
+  expect(local.update(cfg, true).current?.id).toBe("hn-2")
+  expect(send.mock.calls[1][2]).toEqual({ displayedIds: [], playingId: null, waitingIds: [] })
+  expect(timeout).toHaveBeenCalledWith(30_000)
+  await vi.waitFor(() => expect(local.busy).toBe(false))
 })
 
 it("starts one refill at two waiting, preserves the timer and rechecks history after a slow reply", async () => {

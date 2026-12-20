@@ -41,12 +41,23 @@ function story(row: unknown, enabled: string[]): BackendStory {
   }
 }
 
+export function backendOrigin(): string {
+  const base = process.env.WAITFEED_BACKEND_URL?.trim()
+  if (!base) return "http://127.0.0.1:3001"
+  const url = URL.parse(base)
+  if (!url || !/^https:\/\/[^/?#@\\\s]+\/?$/i.test(base)) {
+    throw new Error("WAITFEED_BACKEND_URL must be an HTTPS origin without credentials or a path")
+  }
+  return url.origin
+}
+
 export async function requestFeed(
   dir: string, sources: string[], { displayedIds, playingId, waitingIds }: Progress, signal: AbortSignal,
 ): Promise<Delivery> {
+  const endpoint = backendOrigin() + "/v1/feed"
   const device = await deviceId(dir)
   signal.throwIfAborted()
-  const response = await fetch("http://127.0.0.1:3001/v1/feed", {
+  const response = await fetch(endpoint, {
     method: "POST", redirect: "error", signal,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ deviceId: device, sources, displayedIds, playingId, waitingIds }),

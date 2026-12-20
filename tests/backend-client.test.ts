@@ -5,9 +5,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { requestFeed } from "../packages/waitfeed/core/backend-client"
 
 let dir: string
-beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), "waitfeed-client-")) })
+beforeEach(async () => {
+  vi.stubEnv("WAITFEED_BACKEND_URL", undefined)
+  dir = await mkdtemp(join(tmpdir(), "waitfeed-client-"))
+})
 afterEach(async () => {
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
   await rm(dir, { recursive: true, force: true })
 })
 
@@ -22,6 +26,26 @@ const story = {
 const progress = { displayedIds: [1], playingId: 2, waitingIds: [3] }
 const sources = ["HN", "The Verge"]
 const signal = new AbortController().signal
+
+it("posts to the configured HTTPS origin without following redirects", async () => {
+  vi.stubEnv("WAITFEED_BACKEND_URL", "https://feed.example.org/")
+  const fetcher = vi.fn().mockResolvedValue(Response.json({ items: [], historySaved: true }))
+  vi.stubGlobal("fetch", fetcher)
+  await requestFeed(dir, sources, progress, signal)
+  expect(fetcher).toHaveBeenCalledWith("https://feed.example.org/v1/feed",
+    expect.objectContaining({ method: "POST", redirect: "error" }))
+})
+
+it("rejects invalid backend origins before sending progress", async () => {
+  const fetcher = vi.fn()
+  vi.stubGlobal("fetch", fetcher)
+  for (const origin of ["http://feed.example.org", "https://user:pass@feed.example.org",
+    "https://feed.example.org/path", "https://feed.example.org?key=value", "https://feed.example.org#section", "broken"]) {
+    vi.stubEnv("WAITFEED_BACKEND_URL", origin)
+    await expect(requestFeed(dir, sources, progress, signal)).rejects.toThrow("WAITFEED_BACKEND_URL")
+  }
+  expect(fetcher).not.toHaveBeenCalled()
+})
 
 it("sends only device, sources and progress and keeps ranked stories and all badges", async () => {
   const second = { ...story, id: 4, description: null, url: "https://example.org/4", sources: [

@@ -1,4 +1,4 @@
-import { requestFeed, type BackendStory } from "./backend-client"
+import { backendOrigin, requestFeed, type BackendStory } from "./backend-client"
 import { sourceEnabled, type WaitFeedConfig } from "./config"
 import { itemKey } from "./item-key"
 import { backendSnapshot, publishSnapshots, rotate, saveBackend } from "./storage"
@@ -83,7 +83,17 @@ export function createBackendPoller(dir: string, changed: () => void, log: (line
       return rotate(dir, cfg, false, at)
     }
     const sources = ["HN", "DEV", "GH", "R/PROG", "TechCrunch", "The Verge"].filter(id => sourceEnabled(id, cfg))
-    const key = sources.join(",")
+    let origin: string
+    try {
+      origin = backendOrigin()
+    } catch {
+      pause()
+      log("Invalid WAITFEED_BACKEND_URL")
+      return rotate(dir, cfg, true, at)
+    }
+    // Existing unprefixed selections belong to the local development server.
+    const hosted = origin.startsWith("https:")
+    const key = (hosted ? origin + "|" : "") + sources.join(",")
     if (key !== selection) {
       pending?.abort()
       retryAt = 0
@@ -93,7 +103,7 @@ export function createBackendPoller(dir: string, changed: () => void, log: (line
       const state = rotate(dir, cfg, true, at)
       if (state.nextAt === nextCardAt) return state
     }
-    const before = backendSnapshot(dir)
+    const before = backendSnapshot(dir, key)
     if (!active && at - before.checkedAt >= RECHECK_ON_RETURN) checkOnReturn = true
     active = true
     const saved = savedStories(before, cfg, at)
@@ -104,7 +114,7 @@ export function createBackendPoller(dir: string, changed: () => void, log: (line
     const state = rotate(dir, cfg, true, at)
     nextCardAt = state.nextAt ?? 0
     if (pending || at < retryAt) return state
-    if (!sources.length && !before.selection) return state
+    if (!sources.length && (!before.selection || before.selection === key)) return state
     const snapshot = backendSnapshot(dir)
     const waiting = snapshot.cache.items.filter(item => {
       const link = itemKey(item)
@@ -113,7 +123,8 @@ export function createBackendPoller(dir: string, changed: () => void, log: (line
     if (snapshot.selection === key && !checkOnReturn && waiting.length >= 3) return state
 
     const controller = pending = new AbortController()
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)])
+    // A sleeping Render service can need about a minute to start.
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(hosted ? 90_000 : 30_000)])
     void send(dir, sources, progress(snapshot), signal).then(reply => {
       if (controller.signal.aborted) return
       signal.throwIfAborted()
