@@ -14,13 +14,8 @@ export interface NewsCache {
   release(id: string, owner: string): Promise<void>
 }
 
-// Provider locks stay shared across computers during the transition.
-const lock = (id: string) => `waitfeed:v1:{${id}}:lock`
 const checkOwner = "if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end\n"
 const release = checkOwner + "return redis.call('DEL', KEYS[1])"
-
-const picks = (deviceId: string) => `waitfeed:v2:{${deviceId}}:picks`
-const history = (deviceId: string) => `waitfeed:v2:{${deviceId}}:displayed`
 
 // Each story ID is unique. Its score is the first millisecond it is no
 // longer eligible. Expire the entire set when the last story ages out.
@@ -35,6 +30,11 @@ const readHistory = `
 `
 
 export function connectCache(): NewsCache | undefined {
+  // Local PostgreSQL and Neon can assign the same ID to different stories.
+  const prefix = process.env.RENDER === "true" ? "waitfeed:render" : "waitfeed"
+  const lock = (id: string) => `${prefix}:v1:{${id}}:lock`
+  const picks = (id: string) => `${prefix}:v2:{${id}}:picks`
+  const history = (id: string) => `${prefix}:v2:{${id}}:displayed`
   const url = backendEnv("UPSTASH_REDIS_REST_URL")?.trim()
   const token = backendEnv("UPSTASH_REDIS_REST_TOKEN")?.trim()
   if (!url && !token) return

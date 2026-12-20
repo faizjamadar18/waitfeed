@@ -40,9 +40,29 @@ export function createApp(deliver: Deliver = deliverDefault) {
 
 export const app = createApp()
 
+export function listenAddress(env: NodeJS.ProcessEnv) {
+  if (env.RENDER !== "true") return { host: "127.0.0.1", port: 3001 }
+  const port = Number(env.PORT ?? "10000")
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid Render PORT")
+  return { host: "0.0.0.0", port }
+}
+
 if (import.meta.main) {
-  const host = "127.0.0.1"
-  const port = 3001
+  const { host, port } = listenAddress(process.env)
+  if (process.env.RENDER === "true") {
+    // Check the service's own variables, without relying on a local .env
+    // or contacting either provider during startup or health checks.
+    const db = URL.parse(process.env.DATABASE_URL ?? "")
+    if (!db || !["postgresql:", "postgres:"].includes(db.protocol) ||
+        !db.hostname || !db.username || !db.password || db.pathname.length < 2) {
+      throw new Error("Set DATABASE_URL to the Neon PostgreSQL connection string")
+    }
+    const { connectCache } = await import("./redis.ts")
+    if (!process.env.UPSTASH_REDIS_REST_URL?.trim() ||
+        !process.env.UPSTASH_REDIS_REST_TOKEN?.trim() || !connectCache()) {
+      throw new Error("Set the Upstash REST URL and token")
+    }
+  }
   app.listen(port, host).once("listening", () => {
     console.log(`WaitFeed backend listening at http://${host}:${port}`)
   })

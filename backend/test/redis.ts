@@ -6,6 +6,29 @@ import { connectCache } from "../redis.ts"
 process.env.UPSTASH_REDIS_REST_URL = "https://example.upstash.io"
 process.env.UPSTASH_REDIS_REST_TOKEN = "test-token"
 
+test("Render and local databases cannot share article IDs or locks", async t => {
+  const keys: string[] = []
+  t.mock.method(globalThis, "fetch", async (_url: string, options: RequestInit) => {
+    const args = JSON.parse(String(options.body))
+    keys.push(args[0] === "EVAL" ? args[3] : args[1])
+    return Response.json({ result: args[0] === "EVAL" ? [] : null })
+  })
+  const prior = process.env.RENDER
+  try {
+    for (const mode of ["false", "true"]) {
+      process.env.RENDER = mode
+      const cache = connectCache()!
+      await cache.getPicks("alice")
+      await cache.displayed("alice", 1000)
+      await cache.owns("HN", "owner")
+    }
+    assert.equal(new Set(keys).size, 6)
+  } finally {
+    if (prior === undefined) delete process.env.RENDER
+    else process.env.RENDER = prior
+  }
+})
+
 test("device picks expire after five minutes and only the owner can release a source lock", async t => {
   const replies = ["OK", null, 0, "a", "a", "OK", "[]", null, 1]
   const commands: (string | number)[][] = []
