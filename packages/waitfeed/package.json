@@ -1,7 +1,7 @@
 {
   "name": "waitfeed",
-  "version": "2.0.0",
-  "description": "A local news ticker for OpenCode, Claude Code, Antigravity and Codex CLI. No ads or API keys.",
+  "version": "3.0.0",
+  "description": "A shared news ticker for OpenCode, Claude Code, Antigravity and Codex CLI. No ads or API keys.",
   "keywords": [
     "opencode",
     "opencode-plugin",

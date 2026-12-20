@@ -9,6 +9,15 @@ Entries begin with `1.3.0`. The project's earlier releases (`1.0.0` → `1.2.0`)
 predate this file; their history lives in the git log and on
 [npm](https://www.npmjs.com/package/waitfeed?activeTab=versions).
 
+## [3.0.0] - Unreleased
+
+- New installs use the hosted feed. Use `npx waitfeed init --local` for
+  direct downloads or `npx waitfeed init --hosted` to switch an existing install.
+- Hosted mode shares a random device ID, source selections and story IDs
+  with WaitFeed. It adds optional TechCrunch and The Verge feeds.
+- Custom RSS has been removed. Reddit is available in direct mode.
+- All four tools share playback with a 12-second default for new setups.
+
 ## [2.0.0] - 2026-12-18
 
 ### Breaking changes
