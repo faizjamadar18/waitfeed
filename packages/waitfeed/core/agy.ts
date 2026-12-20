@@ -18,15 +18,14 @@
 //   - ONE CARD PER DWELL WINDOW, chosen by WALL-CLOCK time — never by render
 //     count. AGY re-renders at unpredictable moments, so a render-count walk
 //     made the ticker change at random speeds in the field. The card is a
-//     pure function of elapsed dwell windows (default 20s, the OpenCode
-//     dwell): any number of redraws inside one window shows the same card.
+//     pure function of elapsed dwell windows. Any number of redraws
+//     inside one window shows the same card.
 //   - The dwell clock runs ONLY while busy — idle freezes ticks and the
 //     window start, so cards are never skipped while the user reads.
 //   - One line per row, never overflowing: the title gets the width budget
 //     left after the badge and the meta tail; the badge survives tiny
 //     widths; the link line is clamped the same way.
-//   - Channel filtering mirrors the OpenCode reader rule exactly — disabled
-//     channels vanish, RSS subscriptions always show.
+//   - Only enabled built-in channels appear, just like the OpenCode reader.
 //   - The card is the OpenCode ticker-card shape (decided 2026-10-25):
 //     headline row → the item's description wrapped at the terminal width
 //     (at most three rows, clipped with an ellipsis — the STORED text is
@@ -34,7 +33,7 @@
 //     without a description omit those rows entirely; nothing is invented.
 //   - COLOR mirrors the OpenCode news-panel palette (tui.tsx): per-channel
 //     badge hues on the bar+badge (HN orange, GH green, DEV violet, Reddit
-//     pink, RSS amber), clean headline text, muted meta/body/link; unmapped
+//     pink), clean headline text, muted meta/body/link; unmapped
 //     sources fall back to the muted gray.
 //   - THE LINK IS A REAL TERMINAL HYPERLINK: OSC 8 with the full URL as the
 //     target — ctrl+clickable wherever the terminal supports it (VS Code,
@@ -43,8 +42,8 @@
 //     OpenCode ticker-card behavior): the title owns the left, pure padding
 //     spaces fill the gap, and the meta ends exactly at the width column.
 //     No meta → no padding (never trailing spaces on the line).
-import { channelForSource, getHostNewsMode, newsVisible, type HostId, type WaitFeedConfig } from "./config"
-import { formatDividerLine, formatMeta, linkLabel, truncate } from "./ticker"
+import { DEFAULT_CONFIG, getHostNewsMode, newsVisible, type HostId, type WaitFeedConfig } from "./config"
+import { formatDividerLine, formatMeta, linkLabel, truncate, visibleStory } from "./ticker"
 import type { CacheFile } from "./pipeline"
 import type { FeedItem } from "./types"
 
@@ -53,10 +52,10 @@ const WIDTH_DEFAULT = 100
 const WIDTH_MIN = 30
 const WIDTH_MAX = 300
 /** Same rhythm as the OpenCode TUI: one card pinned for the whole dwell. */
-export const AGY_DWELL_DEFAULT_MS = 20_000
+export const AGY_DWELL_DEFAULT_MS = DEFAULT_CONFIG.dwellSeconds * 1000
 
 /** Mirror of the OpenCode news-panel palette (tui.tsx channel colors):
- * per-channel badge hues as xterm-256 approximations of the exact hexes.
+ * Existing badges use xterm-256. Publisher badges use exact RGB values.
  * Unmapped sources fall back to the muted gray those panels also use. */
 const CHANNEL_ANSI: Record<string, string> = {
   HN: "38;5;202", // #ff6600 — HN orange
@@ -64,7 +63,8 @@ const CHANNEL_ANSI: Record<string, string> = {
   DEV: "38;5;99", // #8a63f4 — violet
   REDDIT: "38;5;133", // #e36ba0 — pink
   "R/PROG": "38;5;133", // #e36ba0 — pink (Reddit channel alias)
-  RSS: "38;5;136", // #d29922 — amber
+  TechCrunch: "38;2;45;212;191", // #2DD4BF
+  "The Verge": "38;2;250;204;21", // #FACC15
 }
 /** Muted gray ≈ the panels' #7d8590: SGR dim has been proven to render in
  * the AGY statusline, so the secondary text rides it. */
@@ -110,16 +110,10 @@ export function agyWidth(state: AgyStatuslineState): number {
   return Math.min(WIDTH_MAX, Math.max(WIDTH_MIN, Math.round(raw)))
 }
 
-/** The same channel rule as the OpenCode reader: user switches hide whole
- * channels, RSS subscriptions always show, and unsupported config shapes
- * fall back to showing everything. */
+/** Before the first config write, use the default built-in channels. */
 export function agyVisibleItems(items: FeedItem[], cfg?: WaitFeedConfig | null): FeedItem[] {
-  if (!cfg?.sources) return items
-  return items.filter((it) => {
-    if (it.source === "RSS") return true
-    const key = channelForSource(it.source)
-    return key !== undefined && cfg.sources[key] === true
-  })
+  const config = cfg?.sources ? cfg : DEFAULT_CONFIG
+  return items.map(it => visibleStory(it, config)).filter(it => it !== undefined)
 }
 
 function clampWidth(width: unknown): number {

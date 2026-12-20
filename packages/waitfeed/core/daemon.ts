@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, statSync, unlinkSync } from "node:fs"
 import { endpoint, type SessionUpdate } from "./daemon-client"
 import { getHostNewsMode, HOST_IDS, loadConfig } from "./config"
 import { createPoller } from "./poller"
-import { publishSnapshots, rotate } from "./storage"
+import { createBackendPoller } from "./backend-poller"
+import { publishSnapshots, rotate, useLocalFeed } from "./storage"
 
 // Only working clients need a lease. Antigravity sends status changes rather
 // than heartbeats, so give a quiet task extra time before pausing.
@@ -14,7 +15,8 @@ export async function runDaemon(dir: string, log: (line: string) => void): Promi
   let lastContact = Date.now()
   let lastCheck = 0
   const poller = createPoller(dir, () => schedule(), Date.now, log)
-  let initialized = false
+  const backend = createBackendPoller(dir, () => schedule(), log)
+  let backendMode: boolean | undefined
   let timer: ReturnType<typeof setTimeout>
   const update = async (message?: SessionUpdate) => {
     const cfg = await loadConfig(dir)
@@ -33,22 +35,29 @@ export async function runDaemon(dir: string, log: (line: string) => void): Promi
       return
     }
     const working = live.some(s => getHostNewsMode(cfg, s.host) !== "hide")
-    if (!initialized) {
+    if (backendMode !== !!cfg.backend) {
+      backendMode = !!cfg.backend
+      if (!backendMode) {
+        backend.pause()
+        useLocalFeed(dir)
+      }
       // Keep the saved headline, but never bill downtime to its timer.
       rotate(dir, cfg, false, now)
       publishSnapshots(dir, cfg)
-      initialized = true
+      lastCheck = 0
     }
-    if ((working || message?.state === "refresh") && now - lastCheck >= 30000) {
+    if (!backendMode && !backend.busy && (working || message?.state === "refresh") && now - lastCheck >= 30000) {
       lastCheck = now
       void poller.check(cfg).catch(err => log("refresh: " + String(err))).finally(() => {
-        if (server.listening && !sessions.size) schedule()
+        if (server.listening && (backendMode || !sessions.size)) schedule()
       })
     }
-    const state = rotate(dir, cfg, working, now)
+    // Finish an already-started local check before switching download paths.
+    const state = backendMode && !poller.busy ? backend.update(cfg, working) : rotate(dir, cfg, working, now)
+    const checkAt = backendMode ? (backend.retryAt > now ? backend.retryAt : Infinity) : lastCheck + 30000
     clearTimeout(timer)
     const wake = Math.min(state.nextAt ?? now + 30000, ...live.map(s => s.expires), now + 30000,
-      working ? lastCheck + 30000 : Infinity, !live.length && !poller.busy ? lastContact + 45000 : Infinity)
+      working && !backend.busy ? checkAt : Infinity, !live.length && !poller.busy ? lastContact + 45000 : Infinity)
     timer = setTimeout(() => schedule(), Math.max(1, wake - now))
     return { ...state, pid: process.pid }
   }
@@ -95,6 +104,7 @@ export async function runDaemon(dir: string, log: (line: string) => void): Promi
   // Binding the local pipe elects a single manager even on simultaneous starts.
   await new Promise<void>((resolve, reject) => {
     server.once("close", () => {
+      backend.pause()
       clearTimeout(timer)
       resolve()
     })

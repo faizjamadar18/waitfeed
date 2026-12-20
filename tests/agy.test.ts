@@ -8,7 +8,7 @@
 //      (authenticating, initializing), error, and anything unknown or
 //      missing defaults to QUIET — no news on the splash screen.
 //   2. HEADCARD DWELL = wall-clock time, NOT render count. OpenCode pins one
-//      card for its 20s dwell; AGY re-renders whenever the host feels like
+//      card for its 12s dwell; AGY re-renders whenever the host feels like
 //      it, so the card must be a pure function of elapsed dwell windows.
 //      Any number of redraws inside one window shows the SAME card.
 //   3. HEADLINE MODE ONLY, WITH THE FULL CARD. The AGY port adds no LLM
@@ -23,12 +23,13 @@
 //      width budget after the badge and the meta tail; description rows wrap
 //      at the clamped terminal width; the badge survives tiny widths.
 //   5. Channel filtering mirrors the OpenCode reader rule exactly — disabled
-//      channels vanish, RSS subscriptions always show.
+//      and unknown channels vanish.
 //   6. The dwell clock runs ONLY while busy: idle freezes ticks and window
 //      start, so nothing is skipped while the user reads or types.
 import { describe, expect, it } from "vitest"
 import {
   AGY_DESC_MAX_ROWS,
+  AGY_DWELL_DEFAULT_MS,
   agyDescRows,
   agyDwellTick,
   agyLinkLine,
@@ -61,7 +62,6 @@ function item(title: string, over: Partial<FeedItem> = {}): FeedItem {
 const cfg = (sources: Partial<WaitFeedConfig["sources"]> = {}): WaitFeedConfig => ({
   ...DEFAULT_CONFIG,
   sources: { ...DEFAULT_CONFIG.sources, ...sources },
-  rssUrls: [],
 })
 
 describe("isAgyBusy — news only during an active session (user decision 2026-10-25)", () => {
@@ -104,26 +104,26 @@ describe("agyVisibleItems — the reader filter, one card pool", () => {
     item("hn one", { source: "HN" }),
     item("gh one", { source: "GH" }),
     item("dev one", { source: "DEV" }),
-    item("rss one", { source: "RSS" }),
+    item("retired", { source: "RSS" }),
   ]
 
-  it("keeps every item when config is missing (before the first config write)", () => {
-    expect(agyVisibleItems(items, undefined)).toHaveLength(4)
+  it("keeps only built-in sources before the first config write", () => {
+    expect(agyVisibleItems(items, undefined)).toHaveLength(3)
   })
 
-  it("hides channels the user switched off; RSS subscriptions always show", () => {
+  it("hides disabled and retired channels", () => {
     const visible = agyVisibleItems(items, cfg({ hn: false, github: false }))
-    expect(visible.map((it) => it.id)).toEqual(["hn-dev one", "hn-rss one"])
+    expect(visible.map((it) => it.id)).toEqual(["hn-dev one"])
   })
 
-  it("an all-off config still shows only the user's RSS items", () => {
+  it("an all-off config hides every item", () => {
     const visible = agyVisibleItems(items, cfg({ hn: false, devto: false, github: false, reddit: false }))
-    expect(visible.map((it) => it.id)).toEqual(["hn-rss one"])
+    expect(visible).toEqual([])
   })
 })
 
 describe("agyDwellTick — the walk advances by wall-clock, not by renders", () => {
-  const DWELL = 20_000
+  const DWELL = AGY_DWELL_DEFAULT_MS
 
   it("a fresh busy phase opens its first dwell window at now", () => {
     const t = agyDwellTick(0, 0, 1_000, DWELL)
@@ -389,7 +389,7 @@ describe("agyDescRows — the body of the card, wrapped and capped like OpenCode
 
 describe("renderAgySnapshot — the statusline decision, pure over injected data", () => {
   const NOW = 1_800_000_000_000
-  const DWELL = 20_000
+  const DWELL = AGY_DWELL_DEFAULT_MS
   const alpha = item("alpha", {
     source: "HN",
     time: NOW - 60_000,
@@ -429,12 +429,13 @@ describe("renderAgySnapshot — the statusline decision, pure over injected data
 
   it("every redraw inside the window shows the same card, rows included — no random flicker", () => {
     const a = renderAgySnapshot(snap({ windowStart: NOW, now: NOW + 3_000 }))
-    const b = renderAgySnapshot(snap({ windowStart: NOW, now: NOW + 19_000 }))
+    const b = renderAgySnapshot(snap({ windowStart: NOW, now: NOW + DWELL - 1 }))
     expect(b.rows).toEqual(a.rows)
     expect(a.ticks).toBe(0)
   })
 
-  it("after one dwell window the next card appears — exactly like OpenCode's 20s dwell", () => {
+  it("after 12 seconds the next card appears, matching OpenCode", () => {
+    expect(DWELL).toBe(12_000)
     const out = renderAgySnapshot(snap({ windowStart: NOW, now: NOW + DWELL }))
     expect(texts(out.rows).join("\n")).toContain("beta")
     expect(out.ticks).toBe(1)

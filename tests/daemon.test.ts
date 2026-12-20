@@ -2,9 +2,12 @@ import { expect, it } from "vitest"
 import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
+import { createServer } from "node:net"
+import { once } from "node:events"
 import { DEFAULT_CONFIG, HOST_IDS } from "../packages/waitfeed/core/config"
-import { rotate, providerStates, saveProvider, feedSnapshot } from "../packages/waitfeed/core/storage"
-import { requestFeed, stopDaemon } from "../packages/waitfeed/core/daemon-client"
+import { rotate, providerStates, saveProvider, feedSnapshot, publishSnapshots } from "../packages/waitfeed/core/storage"
+import { endpoint, requestFeed, stopDaemon } from "../packages/waitfeed/core/daemon-client"
 import { createPoller } from "../packages/waitfeed/core/poller"
 
 async function fixture() {
@@ -13,6 +16,35 @@ async function fixture() {
   await writeFile(join(dir, "cache.json"), JSON.stringify({ items, fetchedAt: Date.now() }))
   return dir
 }
+
+it("retires subscriptions on upgrade without losing shared stories or public history", async () => {
+  const dir = await fixture()
+  try {
+    const [personal, shared, played] = feedSnapshot(dir).cache.items
+    const db = new DatabaseSync(join(dir, "waitfeed.db"))
+    try {
+      db.prepare("UPDATE article_sources SET source='RSS', provider_id='RSS:old' WHERE article_key=?").run(personal.url)
+      db.prepare("INSERT INTO article_sources VALUES (?, 'RSS:old', 'RSS', 'old', NULL)").run(shared.url)
+      db.exec("INSERT INTO provider_state(provider_id) VALUES ('RSS:old'), ('HN')")
+      db.prepare("INSERT INTO rotation_state VALUES(1, ?, NULL)").run(personal.url)
+      for (const item of [personal, played]) {
+        db.prepare("INSERT INTO display_history VALUES (?, ?)").run(item.url, Date.now())
+      }
+    } finally { db.close() }
+    const disabled = { ...DEFAULT_CONFIG, sources: { ...DEFAULT_CONFIG.sources, hn: false } }
+    for (let i = 0; i < 2; i++) {
+      publishSnapshots(dir, disabled)
+      const snapshot = feedSnapshot(dir)
+      expect(snapshot.protectedKeys.size).toBe(0)
+      expect(Object.keys(snapshot.history.glanced)).toEqual([played.url])
+      expect([...providerStates(dir).keys()]).toEqual(["HN"])
+      expect(snapshot.cache.items.map(it => it.id)).toEqual([shared.id, played.id])
+      expect(await readFile(join(dir, "cache.json"), "utf8")).not.toContain("RSS")
+      expect(rotate(dir, disabled, true, Date.now()).current).toBeNull()
+    }
+    expect(rotate(dir, DEFAULT_CONFIG, true, Date.now()).current?.id).toBe(shared.id)
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
 
 it("publishes fast sources first, shares requests, and retries only the failing provider", async () => {
   const dir = await fixture()
@@ -94,9 +126,9 @@ it("advances once, keeps the last card through idle and records only completed c
     saveProvider(dir, "HN", state)
     expect(providerStates(dir).get("HN")).toMatchObject(state)
     expect(feedSnapshot(dir).protectedKeys.has("https://example.com/a")).toBe(true)
-    expect(tick(10000).nextAt).toBe(at + 20000)
-    for (let i = 0; i < 3; i++) expect(tick(20000).current?.id).toBe("b")
-    expect(tick(25000, false).current).toBeNull()
+    expect(tick(11999).nextAt).toBe(at + 12000)
+    for (let i = 0; i < 4; i++) expect(tick(12000).current?.id).toBe("b")
+    expect(tick(17000, false).current).toBeNull()
     expect(tick(100000).current?.id).toBe("b")
     const history = JSON.parse(await readFile(join(dir, "reader-state.json"), "utf8"))
     expect(Object.keys(history.glanced)).toEqual(["https://example.com/a"])
@@ -117,6 +149,20 @@ it("waits for new stories after exhaustion and remembers displayed links for a w
     expect(feedSnapshot(dir).protectedKeys.size).toBe(0)
     expect(Object.keys(feedSnapshot(dir).history.glanced)).toHaveLength(3)
   } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+it("stops an upgrade if the old daemon fails to confirm shutdown", async () => {
+  const dir = await fixture()
+  const server = createServer(socket => socket.once("data", () => socket.end("broken")))
+  try {
+    await stopDaemon(dir)
+    server.listen(endpoint(dir))
+    await once(server, "listening")
+    await expect(stopDaemon(dir)).rejects.toThrow()
+  } finally {
+    server.close()
+    await rm(dir, { recursive: true, force: true })
+  }
 })
 
 it("all hosts starting together share one process and pause only after the last one leaves", async () => {

@@ -40,7 +40,14 @@ function exchange(dir: string, update: SessionUpdate | { state: "stop" }): Promi
 }
 
 export async function stopDaemon(dir: string) {
-  await exchange(dir, { state: "stop" }).catch(() => {})
+  try {
+    await exchange(dir, { state: "stop" })
+  } catch (err) {
+    // A missing daemon is already stopped. Other failures must block an
+    // upgrade so a live writer cannot race the database migration.
+    const code = (err as NodeJS.ErrnoException).code
+    if (code !== "ENOENT" && code !== "ECONNREFUSED") throw err
+  }
 }
 
 export async function requestFeed(dir: string, update: SessionUpdate): Promise<Playback> {

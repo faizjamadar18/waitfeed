@@ -21,6 +21,8 @@ import { spawnSync } from "node:child_process"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { stopDaemon } from "../packages/waitfeed/core/daemon-client"
+import { normalizeConfig, saveConfig } from "../packages/waitfeed/core/config"
+import { recordMarks, rotate, saveBackend } from "../packages/waitfeed/core/storage"
 
 const PKG = join(import.meta.dirname, "..", "packages", "waitfeed")
 const AGY = join(PKG, "agy")
@@ -251,6 +253,36 @@ describe.skipIf(!distReady)("built bundles (pretest artifacts)", () => {
     }
   })
 
+  it("backend redraws join the current story even without a conversation ID", { timeout: 15000 }, async () => {
+    const dir = await mkdtemp(join(tmpdir(), "waitfeed-agy-"))
+    try {
+      const cfg = normalizeConfig({ backend: true, sources: { devto: false, github: false, reddit: false } })
+      await saveConfig(cfg, dir)
+      const now = Date.now()
+      const stories = Array.from({ length: 7 }, (_, i) => ({
+        serverId: i + 1, item: { id: "hn-" + i, source: "HN", title: "Story " + (i + 1),
+          time: now, url: "https://example.org/" + (i + 1) },
+      }))
+      saveBackend(dir, stories, "HN", now)
+      await recordMarks(dir, { glanced: { [stories[0].item.url]: now, [stories[1].item.url]: now } })
+      expect(runStatusline(dir, WORKING).stdout).toContain("Story 3")
+      const next = rotate(dir, cfg, true, Date.now() + cfg.dwellSeconds * 1000)
+      expect(next.current?.title).toBe("Story 4")
+      const draw = JSON.stringify({ conversation_id: "known", agent_state: "tool_use" })
+      const redraw = runStatusline(dir, draw)
+      expect(redraw.stdout).toContain("Story 4")
+      expect(redraw.stdout).toContain(`${ESC}]8;;https://example.org/4${BEL}`)
+      expect(runStatusline(dir, WORKING).stdout).toContain("Story 4")
+      expect(existsSync(join(dir, "agy-rotation.json"))).toBe(false)
+      await saveConfig({ ...cfg, newsModes: { agy: "hide" } }, dir)
+      expect(runStatusline(dir, draw).stdout).toBe("")
+      expect(runStatusline(dir, IDLE).stdout).toBe("")
+    } finally {
+      await stopDaemon(dir)
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it("E2E — redraws inside one dwell window show the SAME card (no random flicker)", async () => {
     const dir = await mkdtemp(join(tmpdir(), "waitfeed-agy-"))
     try {
@@ -277,7 +309,7 @@ describe.skipIf(!distReady)("built bundles (pretest artifacts)", () => {
     try {
       await writeFile(join(dir, "cache.json"), CACHED, "utf8")
       // Simulate a long silent phase: the last window opened over one dwell ago.
-      const stale = JSON.stringify({ ticks: 0, windowStart: Date.now() - 25_000, card: JSON.parse(CACHED).items[0] })
+      const stale = JSON.stringify({ ticks: 0, windowStart: Date.now() - 13_000, card: JSON.parse(CACHED).items[0] })
       await writeFile(join(dir, "agy-rotation.json"), stale, "utf8")
       const res = runStatusline(dir, WORKING)
       expect(res.status).toBe(0)

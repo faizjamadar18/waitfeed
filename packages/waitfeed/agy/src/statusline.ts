@@ -11,7 +11,7 @@
 //   - idle, sign-in/startup, error, unknown/missing → prints nothing (the
 //     dwell clock stands still; the news never shows on the splash screen)
 //   - each conversation catches up to the shared card on redraw.
-//     Older hosts without IDs use the local agy-rotation.json walk.
+//     Older hosts without IDs use agy-rotation.json in local mode only.
 //
 // Glue only: parse stdin → load shared data → render → print (painting
 // included, as paintAgyRows lives in core). Plain-Node compatible because
@@ -30,7 +30,6 @@ import { itemKey } from "../../core/item-key"
 import { loadReaderState } from "../../core/reader-state"
 import { recordMarks } from "../../core/storage"
 import type { FeedItem } from "../../core/types"
-import { preferredSource } from "../../core/ticker"
 import {
   isAgyBusy,
   pickAgyCard,
@@ -148,6 +147,9 @@ export async function main(argv: string[]): Promise<void> {
     cfg = null
   }
 
+  // A legacy payload without an ID must still wake the backend daemon.
+  // Its redraws share a single lease, separate from identified conversations.
+  if (cfg?.backend && !state.id) state.id = "legacy-agy"
   // The CLI calls this program on state changes. A slow redraw joins the
   // current card immediately, without replaying any missed intervals.
   const visible = newsVisible(getHostNewsMode(cfg, "agy"), isAgyBusy(state))
@@ -168,10 +170,8 @@ export async function main(argv: string[]): Promise<void> {
   const now = Date.now()
   const dwellMs = cfg?.dwellSeconds ? cfg.dwellSeconds * 1000 : AGY_DWELL_DEFAULT_MS
   // Preserve this card through a feed replacement, respecting source toggles.
-  if (cache && dwell.card?.title && now - dwell.windowStart < dwellMs) {
-    const card = cfg ? preferredSource(dwell.card, cfg) : dwell.card
-    if (pickAgyCard([card], 0, cfg)) cache.items = [card]
-  }
+  const pinned = dwell.card?.title ? pickAgyCard([dwell.card], 0, cfg) : undefined
+  if (cache && pinned && now - dwell.windowStart < dwellMs) cache.items = [pinned]
   const out = renderAgySnapshot({
     cache,
     config: cfg,
@@ -187,9 +187,9 @@ export async function main(argv: string[]): Promise<void> {
     await writeDwellState(dwellFile, { ticks: out.ticks, windowStart: out.windowStart, card })
     // A late redraw can jump several ticks. Only the previous card was
     // actually shown. Clear it on idle so that idle time cannot mark it.
-    if (dwell.card?.url && dwell.windowStart > 0 && now - dwell.windowStart >= dwellMs) {
+    if (pinned?.url && dwell.windowStart > 0 && now - dwell.windowStart >= dwellMs) {
       const at = dwell.windowStart + dwellMs
-      await recordMarks(dir, { glanced: { [itemKey(dwell.card)]: at } }, 0).catch(() => {
+      await recordMarks(dir, { glanced: { [itemKey(pinned)]: at } }, 0).catch(() => {
         // A busy database should never hold up or blank the statusline.
       })
     }

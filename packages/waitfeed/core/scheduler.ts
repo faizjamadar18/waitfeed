@@ -5,6 +5,8 @@ import type { HostId } from "./config"
 import { makeProbeLog } from "./pipeline"
 import { requestFeed, stopDaemon } from "./daemon-client"
 import { runDaemon } from "./daemon"
+import { loadConfig } from "./config"
+import { publishSnapshots } from "./storage"
 import { saveReaderState } from "./reader-state"
 
 async function scheduler(host: HostId, home: string) {
@@ -13,6 +15,11 @@ async function scheduler(host: HostId, home: string) {
   const dir = (index >= 0 && args[index + 1]) || join(home, ".config", "waitfeed")
   if (index >= 0) args.splice(index, 2)
   if (args.includes("--stop")) return stopDaemon(dir)
+  if (args.includes("--upgrade")) {
+    await stopDaemon(dir)
+    publishSnapshots(dir, await loadConfig(dir))
+    return
+  }
   if (args.includes("--session")) {
     const result = await requestFeed(dir, JSON.parse(await text(process.stdin)))
     process.stdout.write(JSON.stringify(result))
@@ -31,7 +38,11 @@ async function scheduler(host: HostId, home: string) {
 }
 
 export function startScheduler(host: HostId, home: string) {
-  scheduler(host, home).catch(() => {
+  scheduler(host, home).catch(error => {
+    if (process.argv.includes("--upgrade")) {
+      console.error("WaitFeed could not update saved stories.", error.message)
+      process.exitCode = 1
+    }
     if (process.argv.includes("--session") || process.argv.includes("--mark-displayed")) process.exitCode = 1
   }).finally(() => {
     if (process.argv.includes("--daemon")) process.exit()
