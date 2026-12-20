@@ -5,7 +5,7 @@
 [![npm downloads](https://img.shields.io/npm/dm/waitfeed?style=flat-square&label=downloads)](https://www.npmjs.com/package/waitfeed)
 [![license](https://img.shields.io/npm/l/waitfeed?style=flat-square&label=license)](./LICENSE)
 [![node](https://img.shields.io/node/v/waitfeed?style=flat-square&label=node)](./packages/waitfeed/package.json)
-[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=flat-square)](./CONTRIBUTING.md)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=flat-square)](.github/CONTRIBUTING.md)
 
 > While your AI coding agent works, a slim news ticker appears in your
 > terminal — above the prompt in **OpenCode** and in the status lines
@@ -173,11 +173,11 @@ npm run preview                         # exactly what npm would publish
 ```
 
 PRs welcome — keep them small; CI must stay green. See
-[`CONTRIBUTING.md`](CONTRIBUTING.md) for setup, the test-first workflow, and
+[`CONTRIBUTING.md`](.github/CONTRIBUTING.md) for setup, the test-first workflow, and
 where things live. Notable changes are tracked in
-[`CHANGELOG.md`](CHANGELOG.md); to report a vulnerability, follow
-[`SECURITY.md`](SECURITY.md) instead of opening a public issue. This project
-follows the [Contributor Covenant](CODE_OF_CONDUCT.md).
+[`CHANGELOG.md`](docs/CHANGELOG.md); to report a vulnerability, follow
+[`SECURITY.md`](.github/SECURITY.md) instead of opening a public issue. This project
+follows the [Contributor Covenant](.github/CODE_OF_CONDUCT.md).
 
 ## Privacy
 

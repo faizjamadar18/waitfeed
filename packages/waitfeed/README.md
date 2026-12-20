@@ -224,9 +224,9 @@ doesn't require downloading the SDK's development tools.
 
 The project lives at
 [github.com/faizjamadar18/waitfeed](https://github.com/faizjamadar18/waitfeed) —
-see the [contributing guide](https://github.com/faizjamadar18/waitfeed/blob/main/CONTRIBUTING.md),
-[changelog](https://github.com/faizjamadar18/waitfeed/blob/main/CHANGELOG.md),
-and [security policy](https://github.com/faizjamadar18/waitfeed/blob/main/SECURITY.md).
+see the [contributing guide](https://github.com/faizjamadar18/waitfeed/blob/main/.github/CONTRIBUTING.md),
+[changelog](https://github.com/faizjamadar18/waitfeed/blob/main/docs/CHANGELOG.md),
+and [security policy](https://github.com/faizjamadar18/waitfeed/blob/main/.github/SECURITY.md).
 Report vulnerabilities privately, never in a public issue.
 
 ## License

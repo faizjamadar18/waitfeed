@@ -5,7 +5,7 @@
 Please **do not** open a public issue for a security problem.
 
 Use GitHub's private vulnerability reporting:
-[**Report a vulnerability**](../../security/advisories/new) on this
+[**Report a vulnerability**](https://github.com/faizjamadar18/waitfeed/security/advisories/new) on this
 repository. That channel is visible only to the maintainer until a fix is
 ready and a coordinated disclosure is agreed.
 

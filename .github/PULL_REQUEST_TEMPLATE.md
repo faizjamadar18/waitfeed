@@ -1,6 +1,6 @@
 <!--
 Keep PRs small and focused. One change per PR review fastest.
-See CONTRIBUTING.md for the working agreements.
+See [the contributing guide](https://github.com/faizjamadar18/waitfeed/blob/main/.github/CONTRIBUTING.md) for the working agreements.
 -->
 
 ## What and why

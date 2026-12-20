@@ -18,7 +18,7 @@ is the point — so most contributions are small, and PRs stay easy to review.
 - **Keyless by design.** The terminal package needs no keys. Never commit
   credentials or ship them with the package.
 
-Read [`AGENTS.md`](AGENTS.md) for the architecture and the hard-won gotchas
+Read [`AGENTS.md`](../AGENTS.md) for the architecture and the hard-won gotchas
 before touching the adapters — it will save you a debugging session.
 
 ## Getting set up
@@ -236,7 +236,7 @@ Conventional Commits syntax (`feat:`, `fix:`, `docs:`, `chore:`, `ci:`,
 
 ## Reporting
 
-- **Bugs and ideas** — use the [issue templates](../../issues/new/choose).
+- **Bugs and ideas** — use the [issue templates](https://github.com/faizjamadar18/waitfeed/issues/new/choose).
 - **Security** — do not open a public issue; follow [`SECURITY.md`](SECURITY.md).
 
 By participating you agree to the [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
