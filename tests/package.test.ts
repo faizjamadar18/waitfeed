@@ -159,17 +159,21 @@ describe("render gating — the panel is on ONLY while the agent executes", () =
 })
 
 describe("show / hide on demand — the one shared switch, keyed once per host", () => {
-  it("the OpenCode panel registers a ctrl+o toggle bound to the shared newsMode", async () => {
+  it("OpenCode ctrl+o dismisses only this session and keeps its story for instant restore", async () => {
     const src = await readFile(join(PKG, "opencode", "tui.tsx"), "utf8")
     expect(src, "no toggle command — the card can never be dismissed on demand").toContain('id: "waitfeed.toggle"')
-    // ctrl+o is absent from every OpenCode default (verified against the docs).
     expect(src, "the toggle must own ctrl+o").toContain('bind: "ctrl+o"')
     expect(src, "the toggle must be in the layer's bindings").toContain(
       'bindings: ["waitfeed.feed", "waitfeed.toggle"]',
     )
-    // The toggle persists the flipped mode through the shared config.
-    expect(src).toContain("setHostNewsMode(cfg(), \"opencode\", nextMode)")
-    expect(src).toContain("void saveConfig(next)")
+    const toggle = src.slice(src.indexOf("const toggleNews ="), src.indexOf("context.keymap.layer"))
+    expect(toggle).toContain("setSessionDismissed(sid, !isSessionDismissed(sid))")
+    expect(toggle).not.toContain("nextNewsMode")
+    expect(toggle).not.toContain("saveConfig(")
+    // The daemon reads the saved mode. Never request a restored card under "hide".
+    expect(src).toMatch(/await savedMode[\s\S]*?await requestFeed\(/)
+    expect(src).not.toContain("if (!active) setPlaying(undefined)")
+    expect(src).toContain("!isSessionDismissed(sid())")
     // The key is discoverable via the prompt footer status pill.
     expect(src).toContain("ctrl+o")
     expect(src).toContain("prompt.footer.status")

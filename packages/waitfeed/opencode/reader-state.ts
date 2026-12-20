@@ -1,14 +1,18 @@
-import { channelForSource, type WaitFeedConfig } from "../core/config"
-import { preferredSource } from "../core/ticker"
-import type { FeedItem } from "../core/types"
+import type { WaitFeedConfig } from "../core/config"
+import { itemKey, type ReaderState } from "../core/reader-state"
+import { visibleStory, type FeedItem } from "../core/ticker"
 
 export * from "../core/reader-state"
+export { visibleStory }
 
-/** An in-progress card survives a cache refresh, but changing its source
- * settings takes effect immediately, just as it does in the reader. */
-export function visibleStory(it: FeedItem, cfg: WaitFeedConfig): FeedItem | undefined {
-  const story = preferredSource(it, cfg)
-  if (story.source === "RSS") return story
-  const key = channelForSource(story.source)
-  return key && cfg.sources[key] ? story : undefined
+/** The saved list includes completed stories for /feed. A disconnected
+ * ticker may borrow the next usable card without advancing the queue. */
+export function fallbackStory(items: FeedItem[], state: ReaderState, cfg: WaitFeedConfig) {
+  const now = Date.now()
+  for (const item of items) {
+    if (state.glanced[itemKey(item)]) continue
+    if (cfg.backend && item.time !== undefined && (item.time > now || now - item.time > 72 * 3600000)) continue
+    const visible = visibleStory(item, cfg)
+    if (visible) return visible
+  }
 }

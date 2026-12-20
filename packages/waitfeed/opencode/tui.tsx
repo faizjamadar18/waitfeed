@@ -37,7 +37,6 @@ import {
   getHostNewsMode,
   loadConfig,
   newsVisible,
-  nextNewsMode,
   saveConfig,
   setHostNewsMode,
   type ChannelKey,
@@ -52,6 +51,7 @@ import {
   linkLabel,
 } from "../core/ticker"
 import {
+  fallbackStory,
   groupItems,
   itemKey,
   loadReaderState,
@@ -109,8 +109,14 @@ export default {
     const [cfg, setCfg] = createSignal<WaitFeedConfig>({
       ...DEFAULT_CONFIG,
       sources: { ...DEFAULT_CONFIG.sources },
-      rssUrls: [],
     })
+    // The daemon reads config.json on each report. Finish pending writes first.
+    let configSaved = Promise.resolve()
+    const persistConfig = (next: WaitFeedConfig) => {
+      configSaved = configSaved.then(() => saveConfig(next)).catch((err) =>
+        debugLog(`config save FAILED: ${String(err)}`),
+      )
+    }
     void loadConfig().then((c) => {
       const sanitized = getHostNewsMode(c, "opencode") === "show"
         ? setHostNewsMode(c, "opencode", "auto")
@@ -122,7 +128,7 @@ export default {
         : sanitized
       setCfg(merged)
       if (sanitized !== c) {
-        void saveConfig(sanitized).catch(() => {})
+        persistConfig(sanitized)
       }
     })
 
@@ -155,19 +161,21 @@ export default {
     const report = (): void => {
       clearTimeout(timer)
       pending = pending.then(async () => {
+        const savedMode = configSaved
+        await savedMode
         const state = closed ? "closed" : working ? "working" : "idle"
         let delay = 5_000
         try {
           const { current: card, nextAt } = await requestFeed(dataDir(), { ...client, state })
-          if (!closed && working && state === "working") {
+          if (!closed && working && state === "working" && savedMode === configSaved) {
             setPlaying(card ?? undefined)
             if (nextAt) delay = Math.max(100, Math.min(delay, nextAt - Date.now()))
           }
         } catch {
           // Keep the last card pinned offline. Never advance the shared queue locally.
           if (!closed && working && !current()) {
-            const cache = await readCache()
-            if (!closed && working && cache?.items) setPlaying(visible(cache.items)[0])
+            const [cache, saved] = await Promise.all([readCache(), loadReaderState(readerStatePath)])
+            if (!closed && working && Array.isArray(cache?.items)) setPlaying(fallbackStory(cache.items, saved, cfg()))
           }
         }
         if (!closed && working && state === "working") {
@@ -179,7 +187,6 @@ export default {
     const reportVisibility = (active: boolean): void => {
       if (closed || active === working) return
       working = active
-      if (!active) setPlaying(undefined)
       report()
     }
 
@@ -356,7 +363,10 @@ export default {
         const show = () =>
           isExecuting(sid()) && !isSessionDismissed(sid()) && newsVisible(mode(), busy(), waiting())
         createEffect(() => {
-          if (sid() === getActiveSessionID()) reportVisibility(show() && !waiting())
+          if (sid() !== getActiveSessionID()) return
+          // Keep the current story while dismissed so Ctrl+O restores it immediately.
+          if (!isExecuting(sid()) || waiting()) setPlaying(undefined)
+          reportVisibility(show() && !waiting())
         })
         onCleanup(() => {
           if (sid() === lastSessionID) reportVisibility(false)
@@ -377,7 +387,7 @@ export default {
       setTurnDismissedMap(next.dismissed)
       if (next.cfg !== cfg()) {
         setCfg(next.cfg)
-        void saveConfig(next.cfg).catch(() => {})
+        persistConfig(next.cfg)
       }
       try {
         context.renderer?.requestRender()
@@ -481,15 +491,16 @@ export default {
     /** Cross-platform open in the user's browser. No shell strings —
      * arguments only; the detached child dies on its own. */
     const openUrl = (url: string): void => {
+      if (!/^https?:\/\//i.test(url)) return
       try {
         const child =
           process.platform === "win32"
-            ? spawn("cmd", ["/c", "start", "", url], { detached: true, stdio: "ignore" })
+            ? spawn("rundll32", ["url.dll,FileProtocolHandler", url], { detached: true, stdio: "ignore", windowsHide: true })
             : process.platform === "darwin"
               ? spawn("open", [url], { detached: true, stdio: "ignore" })
               : spawn("xdg-open", [url], { detached: true, stdio: "ignore" })
+        child.once("error", err => void debugLog(`open FAILED: ${err.message}`))
         child.unref()
-        void debugLog(`open: ${url}`)
       } catch (err) {
         void debugLog(`open FAILED: ${(err as Error)?.message ?? String(err)}`)
       }
@@ -508,11 +519,7 @@ export default {
       } catch {
         // ignore
       }
-      void saveConfig(next)
-        .then(() => debugLog(`config: ${key} -> ${next.sources[key] ? "on" : "off"}`))
-        .catch((err) =>
-          debugLog(`config save FAILED for ${key}: ${(err as Error)?.message ?? ""}`),
-        )
+      persistConfig(next)
     }
 
     // --- /feed opens the NATIVE OpenCode popup (same as previously): the
@@ -575,16 +582,7 @@ export default {
       const saved = await loadReaderState(readerStatePath)
       const items = (await readCache())?.items ?? []
       const currentItems = visible(items)
-      if (!live && currentItems.length === 0) {
-        context.ui.toast.show({
-          message:
-            items.length === 0
-              ? "WaitFeed: waiting for first feed fetch…"
-              : "WaitFeed: writing digests — check back in a few seconds",
-          variant: "info",
-        })
-        return
-      }
+      // Keep Sources accessible even when every channel is off.
       const g = groupItems(currentItems.filter(it => !live || itemKey(it) !== itemKey(live)), saved)
 
       /** One popup row per item: badge + title, the native description text
@@ -666,27 +664,21 @@ export default {
     // When executing, ctrl+o flips visibility between dismissed and visible for THIS session.
     const toggleNews = (): void => {
       const sid = getActiveSessionID()
-      if (!sid || !isExecuting(sid)) return
-      const currentMode = getHostNewsMode(cfg(), "opencode")
-      const visibleNow = !isSessionDismissed(sid) && newsVisible(currentMode, isCurrentlyWorking(sid), waitingOnUser(sid))
-      const nextMode = nextNewsMode(visibleNow)
-      if (visibleNow) {
-        setSessionDismissed(sid, true)
-      } else {
+      if (!sid || !isExecuting(sid) || waitingOnUser(sid)) return
+      // Older versions persisted a dismissal for every OpenCode window.
+      if (getHostNewsMode(cfg(), "opencode") === "hide") {
+        const next = setHostNewsMode(cfg(), "opencode", "auto")
+        persistConfig(next)
         setSessionDismissed(sid, false)
+        setCfg(next)
+      } else {
+        setSessionDismissed(sid, !isSessionDismissed(sid))
       }
-      const next: WaitFeedConfig = setHostNewsMode(cfg(), "opencode", nextMode)
-      setCfg(next)
       try {
         context.renderer.requestRender()
       } catch {
         // renderer request is best-effort
       }
-      void saveConfig(next)
-        .then(() => debugLog(`opencode newsMode -> ${nextMode} for sid=${sid}`))
-        .catch((err) =>
-          debugLog(`newsMode save FAILED: ${(err as Error)?.message ?? String(err)}`),
-        )
     }
 
     // --- /feed command → the native popup above; ctrl+o toggles the card ---
@@ -712,10 +704,9 @@ export default {
           description: "Bring the news back on demand — or dismiss it while you focus on the code.",
           group: "WaitFeed",
           palette: true,
-          // ctrl+o is unused by every OpenCode default (verified against the
-          // keybinds docs); the layer owns the binding via `bindings` below.
+          // Leave OpenCode's session menu available when the ticker is inactive.
           bind: "ctrl+o",
-          enabled: () => isExecuting(getActiveSessionID()),
+          enabled: () => isExecuting(getActiveSessionID()) && !waitingOnUser(getActiveSessionID()),
           run: () => {
             toggleNews()
           },

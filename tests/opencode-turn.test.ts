@@ -16,7 +16,6 @@ function baseCfg(): WaitFeedConfig {
   return {
     ...DEFAULT_CONFIG,
     sources: { ...DEFAULT_CONFIG.sources },
-    rssUrls: [],
   }
 }
 

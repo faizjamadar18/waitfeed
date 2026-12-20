@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
   emptyReaderState,
+  fallbackStory,
   groupItems,
   itemKey,
   loadReaderState,
@@ -40,6 +41,28 @@ afterAll(async () => {
 })
 
 describe("reader-state marks", () => {
+  it("shows a shared link from a selected backend publisher only in backend mode", () => {
+    const story = item("https://example.com/shared")
+    story.sources = [
+      { providerId: "HN", id: story.id, source: "HN" },
+      { providerId: "The Verge", id: "v1", source: "The Verge" },
+    ]
+    const cfg = { ...DEFAULT_CONFIG, sources: { ...DEFAULT_CONFIG.sources, hn: false, theverge: true } }
+    expect(visibleStory(story, cfg)).toBeUndefined()
+    expect(visibleStory(story, { ...cfg, backend: true })?.source).toBe("The Verge")
+  })
+
+  it("ignores retired sources in old snapshots and keeps their enabled public copies", () => {
+    const old = { ...item("https://example.com/old"), source: "RSS" }
+    expect(visibleStory(old, DEFAULT_CONFIG)).toBeUndefined()
+    const shared = { ...old, sources: [
+      { providerId: "RSS:old", source: "RSS", id: "old" },
+      { providerId: "R/PROG", source: "R/PROG", id: "public" },
+    ] }
+    expect(visibleStory(shared, DEFAULT_CONFIG)?.source).toBe("R/PROG")
+    expect(visibleStory(shared, { ...DEFAULT_CONFIG, sources: { ...DEFAULT_CONFIG.sources, reddit: false } })).toBeUndefined()
+  })
+
   it("keeps a pinned story through a refresh but respects live source switches", () => {
     const pinned = item("https://example.com/15")
     pinned.sources = [
@@ -59,7 +82,7 @@ describe("reader-state marks", () => {
     expect(itemKey(item("not-a-URL"))).toBe("not-a-URL")
     const noUrl: FeedItem = { id: "hn-1", source: "HN", title: "no link here", url: "" }
     expect(itemKey(noUrl)).toBe("hn-1")
-    expect(itemKey({ ...noUrl, id: "RSS-AbC" })).toBe("RSS-AbC")
+    expect(itemKey({ ...noUrl, id: "HN-AbC" })).toBe("HN-AbC")
   })
 
   it("markItem records without mutating the input state", () => {
@@ -77,6 +100,19 @@ describe("reader-state marks", () => {
 })
 
 describe("reader grouping — seen vs upcoming", () => {
+  it("keeps backend order during a daemon restart while skipping completed, expired and disabled cards", () => {
+    const cfg = { ...DEFAULT_CONFIG, backend: true, sources: { ...DEFAULT_CONFIG.sources, devto: false } }
+    const now = Date.now()
+    const completed = item("https://example.org/1", now)
+    const state = markItem(emptyReaderState(), "glanced", itemKey(completed), now)
+    const hidden = { ...item("https://example.org/2", now), source: "DEV" }
+    const expired = item("https://example.org/3", now - 73 * HOUR)
+    const waiting = item("https://example.org/4", now - HOUR)
+    const saved = [completed, hidden, expired]
+    expect(fallbackStory(saved, state, cfg)).toBeUndefined()
+    expect(fallbackStory([...saved, waiting, item("https://example.org/5", now)], state, cfg)).toEqual(waiting)
+  })
+
   it("shares a display mark across HTTP scheme and host case variations", () => {
     const first = item("HTTPS://EXAMPLE.com/Article")
     const duplicate = item("https://example.com/Article")
@@ -222,5 +258,12 @@ describe("the OpenCode reader wires the ledger to the native popup (source contr
     expect(src).toContain("openUrl(chosen)")
     expect(src).not.toContain("markRead(")
     expect(src).toContain("const footer = [score, ago]")
+  })
+
+  it("uses the Windows URL handler without passing links to a shell and handles launch errors", async () => {
+    const src = await tui()
+    expect(src).toContain('spawn("rundll32", ["url.dll,FileProtocolHandler", url]')
+    expect(src).not.toContain('spawn("cmd"')
+    expect(src).toContain('child.once("error"')
   })
 })
