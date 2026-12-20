@@ -1,8 +1,8 @@
 // WaitFeed ticker helpers — pure functions, fully unit-tested, no I/O.
-import { channelForSource, type WaitFeedConfig } from "./config"
+import { sourceEnabled, type WaitFeedConfig } from "./config.ts"
 import type { FeedItem, FeedSource } from "./types"
 import type { ReaderState } from "./reader-state"
-import { itemKey } from "./item-key"
+import { itemKey } from "./item-key.ts"
 export type { FeedItem }
 
 // OpenCode and Codex use the terminal foreground for headlines.
@@ -13,7 +13,8 @@ const BADGE_STYLE: Record<string, string> = {
   GH: "#3fb950",
   REDDIT: "#e36ba0",
   "R/PROG": "#e36ba0",
-  RSS: "#d29922",
+  TechCrunch: "#2DD4BF",
+  "The Verge": "#FACC15",
 }
 export const badgeColor = (source: string): string => BADGE_STYLE[source] ?? MUTED
 
@@ -436,11 +437,14 @@ export function articleSources(it: FeedItem): FeedSource[] {
 /** Pick the first enabled provider when the same article has several badges.
  * The host's normal visibility check hides it if none is enabled. */
 export function preferredSource(it: FeedItem, cfg: WaitFeedConfig): FeedItem {
-  const match = it.sources?.find(({ source }) => {
-    const channel = channelForSource(source)
-    return source === "RSS" || (channel !== undefined && cfg.sources[channel])
-  })
+  const match = it.sources?.find(({ source }) => sourceEnabled(source, cfg))
   return match ? { ...it, ...match, score: match.score } : it
+}
+
+/** Recheck saved or pinned cards when source choices change. */
+export function visibleStory(it: FeedItem, cfg: WaitFeedConfig): FeedItem | undefined {
+  const story = preferredSource(it, cfg)
+  return sourceEnabled(story.source, cfg) ? story : undefined
 }
 
 /** Keep the first (fresh) copy, carrying over other providers of this URL. */

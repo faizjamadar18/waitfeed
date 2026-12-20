@@ -36,8 +36,7 @@ const SOURCE_ALIASES: Partial<Record<string, ChannelKey>> = {
   REDDIT: "reddit",
 }
 
-/** Which channel a cached item's stored source belongs to (or undefined
- * for the always-on "RSS" pseudo-channel and anything unknown). */
+/** Unknown or retired sources don't belong to any channel. */
 export function channelForSource(source: string): ChannelKey | undefined {
   for (const key of CHANNEL_KEYS) {
     if (CHANNEL_BADGES[key] === source) return key
@@ -59,20 +58,26 @@ export type HostId = "opencode" | "claude" | "agy" | "codex"
 export const HOST_IDS: readonly HostId[] = ["opencode", "claude", "agy", "codex"]
 
 export interface WaitFeedConfig {
+  /** Opt in to the local WaitFeed server. Otherwise the daemon checks sites directly. */
+  backend?: boolean
   /** False until the user's first keypress inside /feed marks setup complete. */
   setupDone: boolean
-  sources: Record<ChannelKey, boolean>
-  /** Bring-your-own RSS/Atom channels (max 10) — badges as RSS. */
-  rssUrls: string[]
-  /** Card hold time in seconds while the agent runs — the ticker rotation
-   * pace. Narrow knob (5-120s), default 20s: a full story card reads in
-   * roughly 15-25s, so the dwell must cover the read, never cut it. */
+  sources: Record<ChannelKey, boolean> & { techcrunch?: boolean; theverge?: boolean }
+  /** Seconds each card stays visible while the agent runs (5–120). */
   dwellSeconds: number
   /** Default/fallback newsMode if a host has no independent override set. */
   newsMode: NewsMode
   /** Independent per-host show/hide modes so each tool can be toggled without
    * affecting other agents on the machine. */
   newsModes?: Partial<Record<HostId, NewsMode>>
+}
+
+/** Publisher feeds are available only through the server, by explicit choice. */
+export function sourceEnabled(source: string, cfg: WaitFeedConfig): boolean {
+  if (source === "TechCrunch") return cfg.backend === true && cfg.sources.techcrunch === true
+  if (source === "The Verge") return cfg.backend === true && cfg.sources.theverge === true
+  const key = channelForSource(source)
+  return key !== undefined && cfg.sources[key]
 }
 
 /** Resolves the effective NewsMode for a specific host (OpenCode, Claude, AGY, Codex CLI).
@@ -118,12 +123,11 @@ export function nextNewsMode(currentlyVisible: boolean): NewsMode {
  * strobe the ticker. */
 export const DWELL_MIN = 5
 export const DWELL_MAX = 120
-export const DWELL_DEFAULT = 20
+export const DWELL_DEFAULT = 12
 
 export const DEFAULT_CONFIG: WaitFeedConfig = {
   setupDone: false,
   sources: { hn: true, devto: true, github: true, reddit: true },
-  rssUrls: [],
   dwellSeconds: DWELL_DEFAULT,
   newsMode: "auto",
 }
@@ -133,22 +137,18 @@ export function normalizeConfig(raw: unknown): WaitFeedConfig {
   const out: WaitFeedConfig = {
     ...DEFAULT_CONFIG,
     sources: { ...DEFAULT_CONFIG.sources },
-    rssUrls: [...DEFAULT_CONFIG.rssUrls],
   }
   if (!raw || typeof raw !== "object") return out
   const obj = raw as Record<string, unknown>
+  if (obj.backend === true) out.backend = true
   if (typeof obj.setupDone === "boolean") out.setupDone = obj.setupDone
   if (obj.sources && typeof obj.sources === "object") {
     const src = obj.sources as Record<string, unknown>
     for (const key of CHANNEL_KEYS) {
       if (typeof src[key] === "boolean") out.sources[key] = src[key] as boolean
     }
-  }
-  if (Array.isArray(obj.rssUrls)) {
-    out.rssUrls = obj.rssUrls
-      .filter((u): u is string => typeof u === "string" && u.trim().length > 0)
-      .map((u) => u.trim())
-      .slice(0, 10)
+    if (src.techcrunch === true) out.sources.techcrunch = true
+    if (src.theverge === true) out.sources.theverge = true
   }
   if (typeof obj.dwellSeconds === "number" && Number.isFinite(obj.dwellSeconds)) {
     out.dwellSeconds = Math.min(DWELL_MAX, Math.max(DWELL_MIN, Math.round(obj.dwellSeconds)))
@@ -186,7 +186,7 @@ export async function loadConfig(dir?: string): Promise<WaitFeedConfig> {
   try {
     return normalizeConfig(JSON.parse(await readFile(join(base, "config.json"), "utf8")))
   } catch {
-    return { ...DEFAULT_CONFIG, sources: { ...DEFAULT_CONFIG.sources }, rssUrls: [] }
+    return normalizeConfig(undefined)
   }
 }
 
@@ -196,6 +196,6 @@ export async function saveConfig(cfg: WaitFeedConfig, customDir?: string): Promi
   await mkdir(dir, { recursive: true })
   const path = join(dir, "config.json")
   const tmp = `${path}.${Date.now()}.tmp`
-  await writeFile(tmp, JSON.stringify(cfg, null, 2), "utf8")
+  await writeFile(tmp, JSON.stringify(normalizeConfig(cfg), null, 2), "utf8")
   await rename(tmp, path)
 }

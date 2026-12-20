@@ -1,10 +1,9 @@
 // WaitFeed channels — all free, all keyless.
 // Each job reports its own result or throws so the daemon can retry it independently.
-import { createHash } from "node:crypto"
 import Parser from "rss-parser"
 import type { ChannelKey } from "./config"
 import type { FeedItem } from "./types"
-import { decodeEntities, stripHtmlTags, truncateSentence } from "./ticker"
+import { decodeEntities, stripHtmlTags, truncateSentence } from "./ticker.ts"
 
 const UA = "waitfeed/2.0 (local terminal ticker)"
 const TIMEOUT_MS = 10_000
@@ -41,11 +40,16 @@ export interface FeedJob {
   page?: (page: number, mode: "popular" | "wider" | "latest", knownIds: Set<string>) => Promise<PageResult>
 }
 
-async function request(url: string, validators: Validators = {}) {
+async function request(url: string, validators: Validators = {}, publisher = false) {
   const headers = new Headers({ "User-Agent": UA })
+  if (publisher) {
+    headers.set("User-Agent", "WaitFeed/2.0 (+https://waitfeed.dev)")
+    headers.set("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml")
+  }
   if (validators.etag) headers.set("If-None-Match", validators.etag)
   if (validators.lastModified) headers.set("If-Modified-Since", validators.lastModified)
-  const res = await fetch(url, { headers, signal: AbortSignal.timeout(TIMEOUT_MS) })
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(TIMEOUT_MS),
+    redirect: publisher ? "error" : "follow" })
   if (res.ok || res.status === 304) return res
   void res.body?.cancel().catch(() => {})
   const retry = res.headers.get("Retry-After")
@@ -56,9 +60,9 @@ async function request(url: string, validators: Validators = {}) {
   throw Object.assign(new Error("HTTP " + res.status), { retryAfterMs })
 }
 
-function job(id: string, url: string, parse: (res: Response) => Promise<FeedItem[]>, name = id): FeedJob {
-  return { id, name, async run(validators = {}) {
-    const res = await request(url, validators)
+function job(id: string, url: string, parse: (res: Response) => Promise<FeedItem[]>, publisher = false): FeedJob {
+  return { id, name: id, async run(validators = {}) {
+    const res = await request(url, validators, publisher)
     const unchanged = res.status === 304
     return {
       items: unchanged ? [] : await parse(res),
@@ -164,15 +168,9 @@ function githubItems(data: GitHubSearch): FeedItem[] {
   })
 }
 
-/** Independent health and provenance even for two subscriptions on one domain. */
-export function rssProviderId(url: string): string {
-  return "RSS:" + createHash("sha256").update(url.trim()).digest("hex")
-}
-
-/** Generic RSS/Atom channel (also the shape future user-supplied feeds use). */
-async function rssItems(res: Response, source: string, url: string, count: number): Promise<FeedItem[]> {
+/** Reddit publishes the programming channel as Atom. */
+async function redditItems(res: Response, count: number): Promise<FeedItem[]> {
   const feed = await rss.parseString(await res.text())
-  const providerId = source === "RSS" ? rssProviderId(url) : source
   return feed.items.flatMap((e) => {
     const title = e.title?.trim()
     const link = e.link?.trim()
@@ -182,9 +180,8 @@ async function rssItems(res: Response, source: string, url: string, count: numbe
     // no real description, so leave context undefined (title-only line).
     const useful = snippet && !/^submitted by \//i.test(snippet) ? truncateSentence(snippet, CONTEXT_MAX) : undefined
     return [{
-      id: `${source.toLowerCase()}-${(e as { id?: string }).id ?? link}`,
-      source,
-      providerId,
+      id: `r/prog-${(e as { id?: string }).id ?? link}`,
+      source: "R/PROG",
       title,
       url: link,
       context: useful,
@@ -254,32 +251,41 @@ function githubJob(count = PAGE_SIZE): FeedJob {
   }
 }
 
-function rssJob(source: string, url: string, count = 15) {
-  const id = source === "RSS" ? rssProviderId(url) : source
-  let name = source
-  if (source === "RSS") {
-    try { name = "RSS " + new URL(url).host } catch { name = "RSS (bad url)" }
-  }
-  return job(id, url, res => rssItems(res, source, url, count), name)
+function redditJob(count = 25) {
+  return job("R/PROG", "https://www.reddit.com/r/programming/.rss", res => redditItems(res, count))
 }
 
-const redditJob = (count = 25) => rssJob("R/PROG", "https://www.reddit.com/r/programming/.rss", count)
+// Only the backend opts into these feeds. Keep the original link and use
+// the feed summary, never the full article embedded in Atom content.
+export function publisherJobs(): FeedJob[] {
+  return [
+    ["TechCrunch", "https://techcrunch.com/feed/"],
+    ["The Verge", "https://www.theverge.com/rss/index.xml"],
+  ].map(([source, url]) => job(source, url, async res => {
+    const feed = await rss.parseString(await res.text())
+    return feed.items.slice(0, PAGE_SIZE).flatMap(item => {
+      const link = item.link?.trim()
+      if (!link || URL.parse(link)?.origin !== new URL(url).origin || !item.title) return []
+      const summary = source === "The Verge" ? item.summary : item.content
+      return [{
+        source, id: item.guid || link, title: item.title, url: link,
+        context: summary || undefined, time: item.isoDate ? Date.parse(item.isoDate) : undefined,
+      }]
+    })
+  }, true))
+}
 
 export async function hackerNews(count?: number) { return (await hnJob(count).run()).items }
 export async function devTo(count?: number) { return (await devJob(count).run()).items }
 export async function githubTrending(count?: number) { return (await githubJob(count).run()).items }
 export async function redditTech(count?: number) { return (await redditJob(count).run()).items }
-export async function rssChannel(source: string, url: string, count?: number) {
-  return (await rssJob(source, url, count).run()).items
-}
 
-export function feedJobs(enabled?: Partial<Record<ChannelKey, boolean>>, rssUrls: string[] = []): FeedJob[] {
+export function feedJobs(enabled?: Partial<Record<ChannelKey, boolean>>): FeedJob[] {
   const jobs: FeedJob[] = []
   if (enabled?.hn !== false) jobs.push(hnJob())
   if (enabled?.devto !== false) jobs.push(devJob())
   if (enabled?.github !== false) jobs.push(githubJob())
   if (enabled?.reddit !== false) jobs.push(redditJob())
-  for (const url of new Set(rssUrls.map(url => url.trim()).filter(Boolean))) jobs.push(rssJob("RSS", url))
   return jobs
 }
 
@@ -299,11 +305,8 @@ export interface FetchAllResult {
 
 /** Compatibility wrapper for callers that need one combined result.
  * The daemon uses feedJobs directly so each response can publish immediately. */
-export async function fetchAllFeeds(
-  enabled?: Partial<Record<ChannelKey, boolean>>,
-  rssUrls: string[] = [],
-): Promise<FetchAllResult> {
-  const jobs = feedJobs(enabled, rssUrls)
+export async function fetchAllFeeds(enabled?: Partial<Record<ChannelKey, boolean>>): Promise<FetchAllResult> {
+  const jobs = feedJobs(enabled)
   const results = await Promise.allSettled(jobs.map(async j => (await j.run()).items))
   const groups: FeedItem[][] = []
   const status: ChannelStatus[] = []

@@ -10,6 +10,7 @@ import {
   nextNewsMode,
   normalizeConfig,
   setHostNewsMode,
+  sourceEnabled,
 } from "../packages/waitfeed/core/config"
 
 describe("normalizeConfig", () => {
@@ -30,22 +31,43 @@ describe("normalizeConfig", () => {
     expect(out.sources.hn).toBe(true)
     expect(Object.keys(out.sources)).toHaveLength(4)
   })
-  it("cleans user RSS urls: strings only, trimmed, capped at 10", () => {
-    const out = normalizeConfig({ rssUrls: ["  https://a.dev/feed  ", 5, null, "", "https://b.rss/x"] })
-    expect(out.rssUrls).toEqual(["https://a.dev/feed", "https://b.rss/x"])
-    const capped = normalizeConfig({ rssUrls: Array.from({ length: 15 }, (_, i) => `https://x/${i}`) })
-    expect(capped.rssUrls).toHaveLength(10)
+  it("drops retired feed URLs without re-enabling channels on upgrade", () => {
+    const sources = { hn: false, devto: false, github: false, reddit: false }
+    const out = normalizeConfig({ sources, dwellSeconds: 45, rssUrls: ["https://example.org/private"] })
+    expect(out).not.toHaveProperty("rssUrls")
+    expect(out.sources).toEqual(sources)
+    expect(out.dwellSeconds).toBe(45)
   })
   it("records the setupDone flag", () => {
     const out = normalizeConfig({ setupDone: true })
     expect(out.setupDone).toBe(true)
   })
-  it("clamps dwellSeconds into the 5-120 window, integer, default 20", () => {
+  it("uses the backend only when explicitly enabled and keeps it across host toggles", () => {
+    for (const backend of [undefined, false, "true", 1]) {
+      expect(normalizeConfig({ backend })).toEqual(DEFAULT_CONFIG)
+    }
+    const cfg = normalizeConfig({ backend: true })
+    expect(normalizeConfig(setHostNewsMode(cfg, "codex", "hide")).backend).toBe(true)
+  })
+  it("requires backend mode and individual permission for each publisher", () => {
+    const sources = { hn: false, techcrunch: true, theverge: "true" }
+    expect(sourceEnabled("TechCrunch", normalizeConfig({ sources }))).toBe(false)
+    const cfg = normalizeConfig({ backend: true, sources })
+    expect(cfg.sources.techcrunch).toBe(true)
+    expect(cfg.sources).not.toHaveProperty("theverge")
+    expect(sourceEnabled("TechCrunch", cfg)).toBe(true)
+    expect(sourceEnabled("The Verge", cfg)).toBe(false)
+    expect(sourceEnabled("The Verge", normalizeConfig({ backend: true, sources: { theverge: true } }))).toBe(true)
+    expect(sourceEnabled("HN", cfg)).toBe(false)
+    expect(sourceEnabled("R/PROG", cfg)).toBe(true)
+    expect(sourceEnabled("other", cfg)).toBe(false)
+  })
+  it("clamps dwellSeconds into the 5-120 window, integer, default 12", () => {
     expect(normalizeConfig({ dwellSeconds: 1 }).dwellSeconds).toBe(5)
     expect(normalizeConfig({ dwellSeconds: 500 }).dwellSeconds).toBe(120)
     expect(normalizeConfig({ dwellSeconds: 45.6 }).dwellSeconds).toBe(46)
-    expect(normalizeConfig({ dwellSeconds: "fast" }).dwellSeconds).toBe(20)
-    expect(normalizeConfig(undefined).dwellSeconds).toBe(20)
+    expect(normalizeConfig({ dwellSeconds: "fast" }).dwellSeconds).toBe(12)
+    expect(normalizeConfig(undefined).dwellSeconds).toBe(12)
   })
   it("keeps a known newsMode and falls back to auto for anything else", () => {
     expect(normalizeConfig(undefined).newsMode).toBe("auto")

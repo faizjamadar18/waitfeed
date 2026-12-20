@@ -22,6 +22,8 @@ import { tmpdir } from "node:os"
 import { DatabaseSync } from "node:sqlite"
 import { join } from "node:path"
 import {
+  countUnread,
+  emptyCache,
   runPipeline,
   writeCacheDoc,
   STORY_TARGET,
@@ -90,7 +92,6 @@ function makeDeps(over: Partial<PipelineDeps> = {}): PipelineDeps {
     loadConfig: async (): Promise<WaitFeedConfig> => ({
       ...DEFAULT_CONFIG,
       sources: { ...DEFAULT_CONFIG.sources },
-      rssUrls: [],
     }),
     fetchFeeds: async () => ({ groups: [], status: [] }),
     enrich: makeEnrich().run,
@@ -376,7 +377,7 @@ describe("runPipeline — shared mechanics", () => {
     expect(titles).not.toContain("Ancient expired item")
   })
 
-  it("serializes concurrent cycles through SQLite", async () => {
+  it("shares a concurrent legacy cycle within one process", async () => {
     let release!: () => void
     const gate = new Promise<void>((r) => {
       release = r
@@ -426,10 +427,9 @@ describe("runPipeline — shared mechanics", () => {
     expect(replay.times()).toBe(1) // lock was released
   })
 
-  it("passes the exact config (sources + rss urls) to the fetcher", async () => {
-    let seenSources: Record<string, unknown> | undefined
-    let seenRss: string[] | undefined
-    const cfg: WaitFeedConfig = {
+  it("passes only the selected built-in sources to the fetcher during an upgrade", async () => {
+    let received: unknown[] = []
+    const cfg = {
       ...DEFAULT_CONFIG,
       sources: { ...DEFAULT_CONFIG.sources, hn: false },
       rssUrls: ["https://example.com/feed.rss"],
@@ -437,16 +437,18 @@ describe("runPipeline — shared mechanics", () => {
     await runPipeline(
       makeDeps({
         loadConfig: async () => cfg,
-        fetchFeeds: async (sources, rssUrls) => {
-          seenSources = sources
-          seenRss = rssUrls
+        fetchFeeds: async (...args) => {
+          received = args
           return { groups: [], status: [] }
         },
       }),
     )
-    expect(seenSources).toEqual(cfg.sources)
-    expect(seenSources?.hn).toBe(false)
-    expect(seenRss).toEqual(["https://example.com/feed.rss"])
+    expect(received).toEqual([cfg.sources])
+  })
+
+  it("excludes retired and unrecognized stories from the unread count", () => {
+    const items = ["RSS", "unknown", "R/PROG"].map(source => item(source, { source }))
+    expect(countUnread(emptyReaderState(), { ...emptyCache(), items }, DEFAULT_CONFIG, false)).toBe(1)
   })
 
   it("caps the list to maxItems, keeping the newest", async () => {
@@ -638,7 +640,6 @@ describe("runPipeline — low-water refill (the unseen queue never runs dry)", (
     const cfg: WaitFeedConfig = {
       ...DEFAULT_CONFIG,
       sources: { ...DEFAULT_CONFIG.sources, hn: false },
-      rssUrls: [],
     }
     await runPipeline(makeDeps({ fetchFeeds: fresh.run, loadConfig: async () => cfg }))
 

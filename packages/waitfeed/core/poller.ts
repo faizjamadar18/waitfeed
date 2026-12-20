@@ -1,5 +1,6 @@
 import type { WaitFeedConfig } from "./config"
 import { enrichMissing } from "./enrich"
+import { providerIntervalMs, providerRetryMs } from "./feed-timing"
 import { feedJobs, type FeedJob, type FeedResult } from "./feeds"
 import { itemKey } from "./item-key"
 import { MAX_AGE_MS } from "./reader-state"
@@ -9,7 +10,6 @@ import { articleSources, dropJunk, dropNonEnglish, preferredSource, retainMerge 
 import type { FeedItem } from "./types"
 
 const MINUTE = 60_000
-const intervals: Record<string, number> = { HN: 5, DEV: 15, GH: 30, "R/PROG": 10 }
 const DAY = 1440 * MINUTE
 type Mode = "popular" | "wider" | "latest"
 
@@ -63,7 +63,7 @@ export function createPoller(dir: string, changed: () => void, now = Date.now, l
   const cursors = new Map<string, number>()
   let enriching = false
 
-  async function check(cfg: WaitFeedConfig, jobs: FeedJob[] = feedJobs(cfg.sources, cfg.rssUrls)) {
+  async function check(cfg: WaitFeedConfig, jobs: FeedJob[] = feedJobs(cfg.sources)) {
     const states = providerStates(dir)
     const snapshot = feedSnapshot(dir)
     const low = lowQueue(snapshot, cfg)
@@ -74,8 +74,8 @@ export function createPoller(dir: string, changed: () => void, now = Date.now, l
     async function refresh(job: FeedJob, mode: Mode) {
       const id = job.id
       if (running.has(id)) return
-      const interval = (intervals[id] ?? 10) * MINUTE
-      // Seed old JSON caches once. A new subscription must never inherit
+      const interval = providerIntervalMs(id)
+      // Seed old JSON caches once. A new provider must never inherit
       // the timestamp of an unrelated provider on subsequent checks.
       const old = states.get(id) ?? { failures: 0, lastSuccessAt: states.size || !cache.items.length ? undefined : cache.fetchedAt }
       const last = old.lastSuccessAt ?? 0
@@ -125,8 +125,7 @@ export function createPoller(dir: string, changed: () => void, now = Date.now, l
       } catch (error) {
         eligible.delete(job)
         const failures = old.failures + 1
-        const retry = failures > 4 ? 30 : 2 ** (failures - 1)
-        const delay = Math.max(retry * MINUTE, (error as { retryAfterMs?: number })?.retryAfterMs ?? 0)
+        const delay = providerRetryMs(failures, error)
         saveProvider(dir, id, { ...old, failures, nextFetchAt: now() + delay })
         log?.(job.name + " failed, retry in " + Math.ceil(delay / 1000) + "s: " + String(error))
       } finally {

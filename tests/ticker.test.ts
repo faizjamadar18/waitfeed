@@ -2,7 +2,6 @@
 // verified by hand + tsc; the parsing/merge/format layer is what can regress).
 import { describe, expect, it } from "vitest"
 import { DEFAULT_CONFIG } from "../packages/waitfeed/core/config"
-import { rssProviderId } from "../packages/waitfeed/core/feeds"
 import {
   decodeEntities,
   dropJunk,
@@ -106,7 +105,7 @@ describe("mergeItems", () => {
   })
 
   it("keeps case-sensitive fallback IDs when links are absent", () => {
-    const articles = [item({ url: "", id: "RSS-AbC" }), item({ url: "", id: "rss-abc" })]
+    const articles = [item({ url: "", id: "HN-AbC" }), item({ url: "", id: "hn-abc" })]
     expect(mergeItems([articles])).toEqual(articles)
   })
 
@@ -133,15 +132,14 @@ describe("mergeItems", () => {
 })
 
 describe("retainMerge", () => {
-  it("keeps distinct subscriptions for a shared article and can display another enabled source", () => {
+  it("keeps distinct providers for a shared article and can display another enabled source", () => {
     const story = item({ url: "https://example.org/article", source: "HN" })
-    const rss = ["a", "b"].map((path) =>
-      item({ url: story.url, source: "RSS", id: path, providerId: rssProviderId(`https://example.org/${path}`) }))
-    const cached = mergeItems([[story], rss])
+    const reddit = item({ url: story.url, source: "R/PROG", id: "reddit-1" })
+    const cached = mergeItems([[story], [reddit]])
     const [article] = retainMerge(cached, [{ ...story, score: 99 }])
-    expect(article.sources?.map((s) => s.providerId)).toEqual(["HN", rss[0].providerId, rss[1].providerId])
+    expect(article.sources?.map((s) => s.providerId)).toEqual(["HN", "R/PROG"])
     const cfg = { ...DEFAULT_CONFIG, sources: { ...DEFAULT_CONFIG.sources, hn: false } }
-    expect(preferredSource(article, cfg)).toMatchObject({ source: "RSS", id: "a", score: undefined })
+    expect(preferredSource(article, cfg)).toMatchObject({ source: "R/PROG", id: "reddit-1", score: undefined })
     expect(article.score).toBe(99)
   })
 

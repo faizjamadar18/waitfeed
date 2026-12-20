@@ -11,7 +11,7 @@ export interface FeedItem {
   id: string
   /** Short badge shown on the line, e.g. "HN", "DEV", "GH", "R/PROG". */
   source: string
-  /** Distinguishes custom subscriptions sharing the RSS badge. */
+  /** Stable provider ID when it differs from the display badge. */
   providerId?: string
   /** All source records when providers point at the same article. */
   sources?: FeedSource[]

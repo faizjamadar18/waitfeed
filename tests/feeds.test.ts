@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest"
-import { feedJobs } from "../packages/waitfeed/core/feeds"
+import { feedJobs, fetchAllFeeds } from "../packages/waitfeed/core/feeds"
+import { normalizeConfig } from "../packages/waitfeed/core/config"
 
 afterEach(() => { vi.unstubAllGlobals() })
 
@@ -49,17 +50,30 @@ it("fetches newest HN stories with at most eight item requests in flight", async
   expect(items[0].score).toBe(123)
 })
 
-it("deduplicates subscriptions, revalidates unchanged feeds and honors retry delays", async () => {
-  const url = "https://example.org/news"
-  const jobs = feedJobs({ hn: false, devto: false, github: false, reddit: false }, [url, url])
+it("makes no requests when only retired subscriptions were enabled", async () => {
+  const cfg = normalizeConfig({
+    sources: { hn: false, devto: false, github: false, reddit: false },
+    rssUrls: ["https://example.org/private"],
+  })
+  const fetcher = vi.fn()
+  vi.stubGlobal("fetch", fetcher)
+  expect(await fetchAllFeeds(cfg.sources)).toEqual({ groups: [], status: [] })
+  expect(fetcher).not.toHaveBeenCalled()
+})
+
+it("reads Reddit Atom stories, revalidates unchanged feeds and honors retry delays", async () => {
+  const jobs = feedJobs({ hn: false, devto: false, github: false, reddit: true })
   expect(jobs).toHaveLength(1)
   const fetcher = vi.fn()
-    .mockResolvedValueOnce(new Response("<rss version='2.0'><channel><item><title>News</title><link>https://example.org/1</link></item></channel></rss>", { headers: { ETag: '"v1"' } }))
+    .mockResolvedValueOnce(new Response(`<feed xmlns="http://www.w3.org/2005/Atom">
+      <entry><id>xyz</id><title>News</title><link href="https://example.org/1"/></entry>
+    </feed>`, { headers: { ETag: '"v1"' } }))
     .mockResolvedValueOnce(new Response(null, { status: 304 }))
     .mockResolvedValueOnce(new Response(null, { status: 429, headers: { "Retry-After": "120" } }))
   vi.stubGlobal("fetch", fetcher)
   const result = await jobs[0].run()
-  expect(result.items[0].title).toBe("News")
+  expect(fetcher.mock.calls[0][0]).toBe("https://www.reddit.com/r/programming/.rss")
+  expect(result.items[0]).toMatchObject({ source: "R/PROG", title: "News", url: "https://example.org/1" })
   expect((await jobs[0].run(result)).unchanged).toBe(true)
   expect(new Headers(fetcher.mock.calls[1][1].headers).get("If-None-Match")).toBe('"v1"')
   await expect(jobs[0].run()).rejects.toMatchObject({ retryAfterMs: 120000 })
