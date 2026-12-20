@@ -4,7 +4,7 @@ import { DocsLayout } from "@/components/docs/DocsLayout";
 export const metadata: Metadata = {
   title: "WaitFeed Documentation — A News Ticker for AI Coding Agents",
   description:
-    "Install and configure WaitFeed for Claude Code, OpenCode, and Antigravity. Shared local cache, four built-in channels, custom RSS, and a zero-key pipeline.",
+    "Set up WaitFeed on Node.js 26 LTS for Claude Code, Codex CLI, OpenCode, and Antigravity. Choose from four built-in direct sources plus opt-in TechCrunch and The Verge, with shared local state across your terminals.",
 };
 
 export default function DocsPage() {

@@ -5,6 +5,7 @@ import {
   DOCS_NAV_GROUPS,
   AGENT_GUIDES,
   BUILTIN_CHANNELS,
+  BACKEND_CHANNELS,
   CLI_COMMANDS,
   CONFIG_OPTIONS,
   LOCAL_FILES_EXPLAINED,
@@ -61,11 +62,11 @@ export function DocsSearchModal({
         category: "Agent",
         title: guide.name,
         description: guide.summary,
-        keywords: `${guide.name} ${guide.where} ${guide.readMore} ${guide.toggle} ${guide.requires} opencode claude antigravity`,
+        keywords: `${guide.id} ${guide.name} ${guide.where} ${guide.readMore} ${guide.toggle} ${guide.requires} opencode claude codex antigravity mcp statusline`,
       });
     });
 
-    // Channels
+    // Built-in channels
     BUILTIN_CHANNELS.forEach((ch) => {
       list.push({
         id: `channel-${ch.badge}`,
@@ -73,7 +74,19 @@ export function DocsSearchModal({
         category: "Channel",
         title: `${ch.name} [${ch.badge}]`,
         description: ch.description,
-        keywords: `${ch.name} ${ch.badge} ${ch.description} rss atom feed`,
+        keywords: `${ch.name} ${ch.badge} ${ch.description} ${ch.sourceUrl} ${ch.interval} ${ch.retention} source channel feed`,
+      });
+    });
+
+    // Backend opt-in channels
+    BACKEND_CHANNELS.forEach((ch) => {
+      list.push({
+        id: `backend-channel-${ch.badge}`,
+        sectionId: "feeds-builtin",
+        category: "Backend source",
+        title: `${ch.name} [${ch.badge}]`,
+        description: ch.description,
+        keywords: `${ch.name} ${ch.badge} ${ch.description} ${ch.sourceUrl} ${ch.cadence} ${ch.retention} backend opt-in techcrunch verge source feed`,
       });
     });
 
@@ -109,7 +122,7 @@ export function DocsSearchModal({
         category: "Local file",
         title: `${file.path} — ${file.role}`,
         description: file.detail,
-        keywords: `${file.path} ${file.role} ${file.detail} ${file.retention} cache json lock`,
+        keywords: `${file.path} ${file.role} ${file.detail} ${file.retention} database local store waitfeed.db daemon socket pipe snapshot device-id`,
       });
     });
 
@@ -211,7 +224,7 @@ export function DocsSearchModal({
               setRawSelectedIndex(0);
             }}
             onKeyDown={handleKeyDown}
-            placeholder="Search docs, config keys, and CLI commands..."
+            placeholder="Search docs, agents, sources, storage, or CLI..."
             className="flex-1 bg-transparent text-sm text-white placeholder-neutral-500 focus:outline-hidden"
           />
           <kbd

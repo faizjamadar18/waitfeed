@@ -20,7 +20,7 @@ const FAQS: FaqItem[] = [
     id: "performance-tokens",
     question: "Will WaitFeed slow down my agent or use up tokens?",
     answer:
-      "Zero tokens and zero slowdown. WaitFeed is purely observational—it never touches your prompts, tools, or agent context. Feeds are cached locally in the background so your agent runs at full speed.",
+      "Zero tokens and zero slowdown. WaitFeed is purely observational—it never touches your prompts, tools, or agent context. A shared local background service refreshes feeds in the background so your agent runs at full speed.",
   },
   {
     id: "typing-interference",
@@ -32,25 +32,25 @@ const FAQS: FaqItem[] = [
     id: "opening-links",
     question: "How do I open an article or read a story?",
     answer:
-      "Click the link directly on the terminal card with Ctrl+Click (or Cmd+Click), or type /feed to search recently displayed stories and press Enter to launch them in your browser.",
+      "Click any card link directly with Ctrl+Click (or Cmd+Click) to open it in your browser, or run /feed in OpenCode or Claude Code to browse, search, and launch stories with Enter.",
   },
   {
     id: "missed-headlines",
     question: "What if a headline disappears before I finish reading it?",
     answer:
-      "Type /feed. The reader keeps a dedicated 'Recently on Ticker' list right at the top showing the exact cards you just saw, so you can easily catch up on missed stories.",
+      "Open /feed in OpenCode or Claude Code. The reader groups stories into NOW PLAYING, UPCOMING, and SEEN, backed by a 7-day local display history so stories aren't repeated and missed cards stay easy to revisit.",
   },
   {
-    id: "custom-sources",
+    id: "news-sources",
     question: "Can I choose which news sources appear?",
     answer:
-      "Yes. Pick your preferred channels during npx waitfeed init, toggle them anytime in the /feed sources menu, or add up to 10 custom RSS/Atom feeds in your config.",
+      "Yes. Hacker News, DEV.to, GitHub, and Reddit r/programming are built in locally via npx waitfeed init, while enabling backend in config.json unlocks TechCrunch and The Verge. You can toggle sources anytime via npx waitfeed init, OpenCode’s /feed Sources tab, or ~/.config/waitfeed/config.json.",
   },
   {
     id: "uninstall-remove",
     question: "How do I uninstall WaitFeed or remove the ticker?",
     answer:
-      "Just run npx waitfeed remove. It cleanly unregisters WaitFeed from all configured agents (OpenCode, Claude Code, and Antigravity), restores your original configuration files untouched, and deletes the local cache directory so nothing is left behind.",
+      "Just run npx waitfeed remove. It cleanly unregisters WaitFeed from all four supported agents (OpenCode, Claude Code, Codex CLI, and Antigravity), restores your original configuration files untouched, and deletes ~/.config/waitfeed/ (unless --keep-data is passed) so nothing is left behind.",
   },
 ];
 

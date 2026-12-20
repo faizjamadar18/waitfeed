@@ -102,7 +102,7 @@ export function DocsTOC({
           </a>
 
           <a
-            href="https://github.com/faizjamadar18/waitfeed/blob/main/frontend/src/app/docs/page.tsx"
+            href="https://github.com/faizjamadar18/waitfeed/blob/main/frontend/src/data/docsData.ts"
             target="_blank"
             rel="noopener noreferrer"
             className="hover:text-white transition-colors flex items-center gap-1.5"

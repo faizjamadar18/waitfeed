@@ -100,6 +100,12 @@ export function DocsHeader({
                 How it works
               </a>
               <a
+                href="#feeds-builtin"
+                className="hover:text-white transition-colors"
+              >
+                Sources
+              </a>
+              <a
                 href="#config-schema"
                 className="hover:text-white transition-colors"
               >

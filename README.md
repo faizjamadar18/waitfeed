@@ -8,8 +8,8 @@
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=flat-square)](./CONTRIBUTING.md)
 
 > While your AI coding agent works, a slim news ticker appears in your
-> terminal — above the prompt in **OpenCode** and **Claude Code**, in the
-> **Google Antigravity** and **Codex CLI** status lines.
+> terminal — above the prompt in **OpenCode** and in the status lines
+> of **Claude Code**, **Google Antigravity** and **Codex CLI**.
 > It's gone the moment the agent stops — which is when you start typing.
 > In OpenCode and Claude Code, `/feed` opens a fullscreen reader.
 > One key hides the card while the agent works (`Ctrl+O` in OpenCode,
@@ -38,8 +38,8 @@ one — staging self-contained bundles and writing each host's config
   ```jsonc
   { "plugins": ["waitfeed"] }
   ```
-- **Claude Code** — the wizard stages the mod (the news card in the band
-  above the prompt, plus the `/feed` reader) and the data-cycle hook, and
+- **Claude Code** — the wizard stages the mod (the news card
+  below the prompt, plus the `/feed` reader) and the data-cycle hook, and
   binds `Ctrl+N` to hide the card (details:
   [`packages/waitfeed/claude/README.md`](packages/waitfeed/claude/README.md))
 - **Antigravity** — the wizard stages the statusline bundles and plugin
@@ -66,8 +66,8 @@ npm package and never touches the agent integrations — that is what
 
 | Host | Where the card lives | The card | Reader |
 | --- | --- | --- | --- |
-| OpenCode | above the prompt | headline + the feed's own description + origin link | `/feed` fullscreen reader — j/k move, Enter opens the link, keys 1–4 toggle channels |
-| Claude Code | band above the prompt | headline + feed description + origin link | `/feed` pane — arrows move, Enter opens the link; channel toggles via `config.json` |
+| OpenCode | above the prompt | headline + the feed's own description + origin link | `/feed` reader — select Sources to toggle channels or a story to open its link |
+| Claude Code | footer below the prompt | headline + feed description + origin link | `/feed` pane — arrows move, Enter opens the link; channel toggles via `config.json` |
 | Antigravity (AGY) | agent statusline | headline + feed description + origin link | channel toggles via `config.json` |
 | Codex CLI | custom status line | headline + description + score + link | `npx waitfeed toggle codex` |
 
@@ -82,26 +82,23 @@ npm package and never touches the agent integrations — that is what
 - **Busy means news, idle means nothing.** The card shows only while the
   agent executes — instant on Enter, gone on turn end, Esc, or a
   wait-on-the-user. Two Claude windows never wake each other up.
-- **Keyless by design.** Hacker News · dev.to · GitHub trending · Reddit
-  r/programming, plus your own RSS/Atom feeds (`rssUrls` in
-  `~/.config/waitfeed/config.json`, shown with an `RSS` badge). Every host
-  renders the same card — the headline, the feed's own description, and the
-  origin link. No API, no key, no LLM in the loop.
+- **Keyless by design.** Choose Hacker News, DEV.to, GitHub and Reddit
+  r/programming during setup. All four tools show a headline, a description
+  when available and a link to the original story. No API key or LLM required.
 
 Configuration is deliberately small — one file, `~/.config/waitfeed/config.json`:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `sources` | all on | per-channel switches: `hn`, `devto`, `github`, `reddit` |
-| `rssUrls` | `[]` | your own RSS/Atom feeds (max 10; always run, `RSS` badge) |
-| `dwellSeconds` | `20` | card hold time during a run (5–120s) |
+| `dwellSeconds` | `12` | card hold time during a run (5–120s) |
 | `newsMode` | `"auto"` | `"auto"` follows the agent, `"hide"` forces the card off even mid-run; `"show"` is a legacy alias of `"auto"`. Nothing renders at idle |
 | `newsModes` | — | optional per-host overrides (`opencode`/`claude`/`agy`/`codex`), written by `npx waitfeed hide <host>` |
 
 WaitFeed checks popular Hacker News and DEV stories and star-ranked GitHub
 repositories first. It checks for new hits and looks deeper in the rankings
-when the queue runs low. Reddit and custom RSS feeds keep their usual order
-at fetch time. The ticker shows the newest queued stories first.
+when the queue runs low. WaitFeed fetches Reddit stories in the order Reddit
+provides them. The ticker shows the newest queued stories first.
 
 SQLite remembers completed displays for seven days. If every available
 story has played, the ticker waits for new material.
@@ -117,7 +114,7 @@ working sessions. The timer pauses when all agents go idle. Antigravity joins
 the current headline when its statusline redraws.
 
 ```
- Hacker News · dev.to · GitHub · Reddit · your RSS
+ Hacker News · dev.to · GitHub · Reddit
      │  fetch → enrich → drop junk      (SQLite coordinates refreshes)
      ▼
  ~/.config/waitfeed/waitfeed.db
@@ -125,7 +122,7 @@ the current headline when its statusline redraws.
      │
      ├─ opencode/   OpenTUI Solid slot renders the cards; /feed reader
      ├─ claude/ · claude-mod/
-     │              the mod draws the card in the band above the prompt
+     │              the mod draws the card in the footer below the prompt
      │              (only while Claude works — the host's own isWorking) and
      │              the /feed reader pane; claude/ contacts the daemon
      ├─ agy/        statusline renders the card from the agent_state JSON
@@ -177,7 +174,7 @@ follows the [Contributor Covenant](CODE_OF_CONDUCT.md).
 
 Everything lives locally in `~/.config/waitfeed/`. The daemon contacts
 enabled feeds and can visit linked pages for missing descriptions. It checks
-Hacker News every 5 minutes, Reddit and RSS every 10, DEV every 15 and
+Hacker News every 5 minutes, Reddit every 10, DEV every 15 and
 GitHub every 30 while active. With fewer than five upcoming stories it can
 check sooner, at most once per minute per feed. No telemetry or accounts.
 

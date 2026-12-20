@@ -7,7 +7,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/faizjamadar18/waitfeed/ci.yml?label=CI&style=flat-square&branch=main)](https://github.com/faizjamadar18/waitfeed/actions/workflows/ci.yml)
 
 > While your agent works, a slim news ticker appears above the prompt
-> (OpenCode, Claude Code) or in the status line (Antigravity, Codex CLI).
+> (OpenCode) or in the status line (Claude Code, Antigravity, Codex CLI).
 > It's gone the moment the agent stops — which is when you start typing.
 > In OpenCode and Claude Code, `/feed` opens the fullscreen reader.
 > One key hides the card while the agent works (`Ctrl+O` in OpenCode,
@@ -27,9 +27,8 @@ One package, four terminal AI coding agents:
   the fetched headline, the feed's own description, and the origin link —
   the same keyless card the other hosts show, with nothing invented.
 - **[Claude Code](https://claude.com/claude-code)** — the same card in the
-  band above the prompt: shown only while Claude works, gone the moment the
-  turn ends, you press **Esc**, or the agent waits on you; a `/feed` reader
-  pane too. Full behavior in
+  footer below the prompt while Claude works. Use `/feed` to open the
+  reader pane. Full behavior in
   [`claude/README.md`](claude/README.md).
 - **Google Antigravity (AGY)** — the same card in the agent statusline,
   shown while the agent is working (`working`/`tool_use`/`reviewing`) and
@@ -56,9 +55,12 @@ Install Node.js 26 LTS and close older sessions before upgrading. Run
 The first refresh or display update imports existing news and display times
 into `~/.config/waitfeed/waitfeed.db`. Original files are kept alongside it
 as `cache.json.pre-sqlite` and `reader-state.json.pre-sqlite` when present.
-For an existing SQLite v1 database, WaitFeed first saves a copy as
-`waitfeed.db.v1.bak`. The backup retains old clicks. The upgraded database
-only records which stories played.
+WaitFeed saves a backup before upgrading SQLite to schema version 3.
+The backup is `waitfeed.db.v1.bak` or `waitfeed.db.v2.bak`, depending on
+the previous version. A v1 backup retains old clicks. The upgraded database
+only records which stories played. If an older download is still running,
+let it finish and retry setup. Update every tool that uses the shared folder,
+including any pinned OpenCode plugin, before restarting your sessions.
 Keep `config.json` and Antigravity's existing rotation file in place.
 
 After migration, `cache.json` and `reader-state.json` are generated snapshots.
@@ -108,9 +110,9 @@ anywhere; `npx waitfeed init` afterwards starts the onboarding fresh.
 **OpenCode**
 
 - **During a run**, the ticker rotates story cards while the agent works.
-- **`/feed`** opens the reader: up/down (or j/k) move, **Enter** opens the
-  selected link, keys **1–4** toggle channels (Hacker News · dev.to ·
-  GitHub trending · Reddit r/programming), **esc** closes.
+- **`/feed`** opens the reader. Choose **Sources** to toggle Hacker News,
+  DEV.to, GitHub or Reddit r/programming. Press **Enter** on a story to open
+  its link or **Esc** to close the reader.
 - **`Ctrl+O`** shows or hides the card while the agent works: press it to
   dismiss the ticker while you focus on code, press it again to bring it back.
   It is inert at idle (nothing renders then). While hidden mid-run, a one-line
@@ -118,18 +120,12 @@ anywhere; `npx waitfeed init` afterwards starts the onboarding fresh.
   next turn brings the card back.
 - Channel switches save instantly to `~/.config/waitfeed/config.json`; a
   disabled channel is not even contacted by the next fetch cycle.
-- Add your own RSS/Atom URLs in the same file (`"rssUrls": [...]`, max 10) —
-  they always run and show with an `RSS` badge.
 
 **Claude Code** (full behavior in [`claude/README.md`](claude/README.md))
 
-- The card rides the band above the prompt: it appears the moment Claude
-  starts working, and hides when the turn ends, when the agent waits on a
-  question or a permission, or when you press **Esc** to interrupt. At idle
-  there is nothing — the band is Claude's own.
-- **`Ctrl+N`** shows or hides just the card (bound to the mod's `/waitfeed`
-  command — press again to bring it back; the host's own `Ctrl+X Ctrl+A`
-  collapses the band separately).
+- The ticker appears below the prompt while Claude works. Claude allows up
+  to five rows, depending on available space.
+- **`Ctrl+N`** runs `/waitfeed` in chat to hide or restore the ticker.
 - **`npx waitfeed hide`** dismisses the card mid-run; **`npx waitfeed show`**
   resumes it. Nothing ever renders at idle.
 - **`/feed`** opens the reader pane: arrows move, **Enter** opens the link, **Esc** closes.
@@ -175,21 +171,20 @@ belonged to.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `sources` | all on | per-channel switches: `hn`, `devto`, `github`, `reddit` |
-| `rssUrls` | `[]` | your own RSS/Atom feeds |
-| `dwellSeconds` | `20` | card hold time during a run (5–120s) |
+| `dwellSeconds` | `12` | card hold time during a run (5–120s) |
 | `newsMode` | `"auto"` | `"auto"` shows the card only while the agent works, `"hide"` forces it off mid-run; nothing renders at idle (`"show"` is a legacy alias of `"auto"`) |
 | `newsModes` | — | optional per-host overrides (`opencode`/`claude`/`agy`/`codex`) set by `npx waitfeed hide <host>` |
 | `setupDone` | `false` | set by your first keypress inside the reader |
 
 Data lives locally in `~/.config/waitfeed/`. The daemon checks enabled feeds
 at startup and while working. Normal intervals are 5 minutes for Hacker News,
-10 for Reddit and RSS, 15 for DEV and 30 for GitHub. With fewer than five
+10 for Reddit, 15 for DEV and 30 for GitHub. With fewer than five
 upcoming stories, it may check sooner, at most once a minute per source.
 Each source follows its own retry delays.
 
 WaitFeed starts with top Hacker News stories and popular DEV articles from
 the last day, plus GitHub repositories created in the last week with more
-than 50 stars. Reddit and custom subscriptions still use RSS or Atom.
+than 50 stars. Reddit stories come from the built-in r/programming feed.
 When supplies run low, each ranked source checks the first page for new
 hits and can scan two more pages per check. If the queue is still short,
 WaitFeed tries three days of popular DEV articles, then the latest Hacker
@@ -215,7 +210,7 @@ after publishing the headlines. Offline sessions keep using saved stories.
 ## Requirements
 
 - One or more of: **OpenCode** (v2 plugin API — npm plugin packages load via
-  `plugins` in `opencode.json(c)`), **Claude Code** (mods + hooks, v2.1.295+),
+  `plugins` in `opencode.json(c)`), **Claude Code** (mods + hooks, verified on v2.1.353),
   **Google Antigravity** (`agy` statusline), or **Codex CLI** with custom status lines.
 - Node.js 26 LTS or later (npm may warn about `@opentui/core` engine ranges — that is
   OpenCode's own TUI dependency and runs inside OpenCode's runtime;

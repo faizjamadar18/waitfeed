@@ -14,7 +14,7 @@ const interTight = Inter_Tight({
 export const metadata: Metadata = {
   title: "WaitFeed — Make Every Agent Wait Count",
   description:
-    "While your AI coding agent works, a slim tech feed rotates developer updates and trending repos in your terminal. You start typing — it vanishes. 100% local, no ads, zero keys.",
+    "While your AI coding agent works, a slim tech feed rotates developer updates and trending repos in your terminal. You start typing — it vanishes. Local-first, no ads, zero API keys.",
   icons: {
     icon: [
       {
@@ -29,14 +29,14 @@ export const metadata: Metadata = {
     type: "website",
     title: "WaitFeed — Make Every Agent Wait Count",
     description:
-      "While your AI coding agent works, a slim tech feed rotates developer updates and trending repos in your terminal. You start typing — it vanishes. 100% local, no ads, zero keys.",
+      "While your AI coding agent works, a slim tech feed rotates developer updates and trending repos in your terminal. You start typing — it vanishes. Local-first, no ads, zero API keys.",
     url: "https://waitfeed.dev",
   },
   twitter: {
     card: "summary_large_image",
     title: "WaitFeed — Make Every Agent Wait Count",
     description:
-      "While your AI coding agent works, a slim tech feed rotates developer updates and trending repos in your terminal. You start typing — it vanishes. 100% local, no ads, zero keys.",
+      "While your AI coding agent works, a slim tech feed rotates developer updates and trending repos in your terminal. You start typing — it vanishes. Local-first, no ads, zero API keys.",
   },
 };
 

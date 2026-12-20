@@ -5,6 +5,7 @@ import Link from "next/link";
 import { motion, useReducedMotion } from "motion/react";
 import {
   AGENT_GUIDES,
+  BACKEND_CHANNELS,
   BEGINNER_FAQS,
   BUILTIN_CHANNELS,
   CLI_COMMANDS,
@@ -90,6 +91,28 @@ function ChannelIcon({ badge }: { badge: string }) {
           focusable="false"
         >
           <path d="M12 0C5.373 0 0 5.373 0 12c0 3.314 1.343 6.314 3.515 8.485l-2.286 2.286C.775 23.225 1.097 24 1.738 24H12c6.627 0 12-5.373 12-12S18.627 0 12 0Zm4.388 3.199c1.104 0 1.999.895 1.999 1.999 0 1.105-.895 2-1.999 2-.946 0-1.739-.657-1.947-1.539v.002c-1.147.162-2.032 1.15-2.032 2.341v.007c1.776.067 3.4.567 4.686 1.363.473-.363 1.064-.58 1.707-.58 1.547 0 2.802 1.254 2.802 2.802 0 1.117-.655 2.081-1.601 2.531-.088 3.256-3.637 5.876-7.997 5.876-4.361 0-7.905-2.617-7.998-5.87-.954-.447-1.614-1.415-1.614-2.538 0-1.548 1.255-2.802 2.803-2.802.645 0 1.239.218 1.712.585 1.275-.79 2.881-1.291 4.64-1.365v-.01c0-1.663 1.263-3.034 2.88-3.207.188-.911.993-1.595 1.959-1.595Zm-8.085 8.376c-.784 0-1.459.78-1.506 1.797-.047 1.016.64 1.429 1.426 1.429.786 0 1.371-.369 1.418-1.385.047-1.017-.553-1.841-1.338-1.841Zm7.406 0c-.786 0-1.385.824-1.338 1.841.047 1.017.634 1.385 1.418 1.385.785 0 1.473-.413 1.426-1.429-.046-1.017-.721-1.797-1.506-1.797Zm-3.703 4.013c-.974 0-1.907.048-2.77.135-.147.015-.241.168-.183.305.483 1.154 1.622 1.964 2.953 1.964 1.33 0 2.47-.81 2.953-1.964.057-.137-.037-.29-.184-.305-.863-.087-1.795-.135-2.769-.135Z" />
+        </svg>
+      );
+    case "TC":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          className="h-5.5 w-5.5 shrink-0 fill-white"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <path d="M1 5h12v4H9v10H5V9H1V5zm14 0h8v4h-8V5zm-4 6h4v4h8v4H11v-8z" />
+        </svg>
+      );
+    case "VERGE":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          className="h-5.5 w-5.5 shrink-0 fill-white"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <path d="M2 4h5.2L12 15.2 16.8 4H22l-7.8 16H9.8L2 4z" />
         </svg>
       );
     default:
@@ -321,14 +344,15 @@ export function DocsPageContent({ onSelectSection }: DocsPageContentProps) {
             A quiet tech feed for your coding agents.
           </h1>
           <p className="max-w-2xl text-base leading-7 text-neutral-400 sm:text-lg">
-            WaitFeed shows a rotating tech-news card while Claude Code,
-            OpenCode, or Antigravity works. It disappears at idle. No LLM calls,
-            API keys, or server.
+            WaitFeed shows a rotating tech-news card while Claude Code, Codex
+            CLI, OpenCode, or Antigravity works. It disappears at idle —
+            local-first storage with an optional backend for publisher feeds,
+            and zero LLM calls or API keys.
           </p>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 font-mono text-[11px] uppercase tracking-wider text-neutral-500">
-            <span>3 hosts</span>
+            <span>4 hosts</span>
             <span className="text-neutral-700">/</span>
-            <span>4 channels</span>
+            <span>6 sources</span>
             <span className="text-neutral-700">/</span>
             <span>0 tokens</span>
           </div>
@@ -344,7 +368,7 @@ export function DocsPageContent({ onSelectSection }: DocsPageContentProps) {
         <DocsCardGrid columns={3}>
           <DocsCard
             title="Quickstart"
-            description="Install, pick your hosts, and see the first card."
+            description="Install on Node 26 LTS, pick your hosts, and see the first card."
             href="#quickstart"
             onClick={() => onSelectSection("quickstart")}
             meta="~2 minutes"
@@ -365,7 +389,7 @@ export function DocsPageContent({ onSelectSection }: DocsPageContentProps) {
           />
           <DocsCard
             title="How it works"
-            description="One local cache, one refresh cycle, no model in the loop."
+            description="Shared local storage, per-source refresh & rotation, no model in the loop."
             href="#architecture"
             onClick={() => onSelectSection("architecture")}
             meta="Shared by every host"
@@ -419,6 +443,7 @@ export function DocsPageContent({ onSelectSection }: DocsPageContentProps) {
         <div className="space-y-7">
           <Step number={1} title="Run the setup wizard">
             <p className="text-sm leading-6 text-neutral-300">
+              Requires <InlineCode>Node.js 26 LTS</InlineCode> or later.
               WaitFeed detects installed hosts, lets you choose agents and
               channels, stages each integration, and writes the shared config.
               Re-running is safe.
@@ -428,18 +453,20 @@ export function DocsPageContent({ onSelectSection }: DocsPageContentProps) {
 
           <Step number={2} title="Start an agent">
             <p className="text-sm leading-6 text-neutral-300">
-              Open Claude Code, OpenCode, or <InlineCode>agy</InlineCode> and
-              give it a task. WaitFeed stays hidden until the agent starts
-              working.
+              Open Claude Code, Codex CLI, OpenCode, or{" "}
+              <InlineCode>agy</InlineCode> and give it a task. WaitFeed stays
+              hidden until the agent starts working.
             </p>
           </Step>
 
           <Step number={3} title="Read while it works">
             <p className="text-sm leading-6 text-neutral-300">
-              The card rotates above the prompt or in the statusline. Open{" "}
-              <InlineCode>/feed</InlineCode> for the reader; press{" "}
-              <InlineCode>Ctrl+N</InlineCode> in Claude Code or{" "}
-              <InlineCode>Ctrl+O</InlineCode> in OpenCode to hide the card.
+              The card rotates above the prompt (OpenCode) or in the status line
+              / footer (Claude Code, Codex CLI, Antigravity). Open{" "}
+              <InlineCode>/feed</InlineCode> in OpenCode or Claude Code for the
+              reader; press <InlineCode>Ctrl+N</InlineCode> in Claude Code,{" "}
+              <InlineCode>Ctrl+O</InlineCode> in OpenCode, or run{" "}
+              <InlineCode>npx waitfeed toggle [host]</InlineCode> from any shell.
             </p>
           </Step>
         </div>
@@ -454,15 +481,15 @@ export function DocsPageContent({ onSelectSection }: DocsPageContentProps) {
       <section id="architecture" className="scroll-mt-24 space-y-6">
         <SectionHeading
           title="How it works"
-          description="The pipeline is shared. Renderers only read the cache, and each host decides when the card is visible."
+          description="The background service and local store are shared. Renderers read the shared state or snapshots, and each host decides when the card is visible."
         />
 
         <div className="rounded-xl border border-neutral-800/80 bg-neutral-950/40 p-3 sm:p-4">
           <div className="grid grid-cols-1 divide-y sm:divide-y-0 sm:divide-x divide-neutral-800/80 sm:grid-cols-4">
             {[
-              { step: "01", label: "Sources", detail: "4 built-ins + RSS" },
-              { step: "02", label: "Fetch cycle", detail: "30-min baseline" },
-              { step: "03", label: "Shared cache", detail: "90 items · 36 h" },
+              { step: "01", label: "Sources", detail: "4 local + 2 opt-in" },
+              { step: "02", label: "Daemon", detail: "5–30 min cadence" },
+              { step: "03", label: "Local store", detail: "90 items · 7 d history" },
               { step: "04", label: "Host gate", detail: "busy → show" },
             ].map((node) => (
               <div
@@ -489,8 +516,12 @@ export function DocsPageContent({ onSelectSection }: DocsPageContentProps) {
               Refresh
             </h3>
             <p className="text-sm leading-6 text-neutral-300">
-              A fresh cache suppresses fetching for 30 minutes. Below 5 unread
-              items, the pipeline refills early — at most once a minute.
+              Per-provider intervals (<InlineCode>HN</InlineCode> 5m,{" "}
+              <InlineCode>Reddit</InlineCode> 10m, <InlineCode>DEV</InlineCode>{" "}
+              15m, <InlineCode>GitHub</InlineCode> 30m), with deep page refills
+              when <InlineCode>&lt; 5</InlineCode> unread (max once/min per
+              source), plus opt-in <InlineCode>backend</InlineCode> (
+              <InlineCode>10m</InlineCode> publisher feeds, ranked top 20).
             </p>
           </div>
           <div className="space-y-1.5">
@@ -498,17 +529,24 @@ export function DocsPageContent({ onSelectSection }: DocsPageContentProps) {
               Retention
             </h3>
             <p className="text-sm leading-6 text-neutral-300">
-              Up to 90 items are carried for 36 hours, so a dead source never
-              empties the rotation.
+              Up to 90 queued items (<InlineCode>7 d</InlineCode> GitHub,{" "}
+              <InlineCode>3 d</InlineCode> DEV, <InlineCode>36 h</InlineCode>{" "}
+              HN/Reddit; <InlineCode>72 h</InlineCode> in backend mode) plus
+              7-day local display history so seen stories stay filtered across
+              restarts.
             </p>
           </div>
           <div className="space-y-1.5">
             <h3 className="font-mono text-[10px] uppercase tracking-wider text-neutral-500">
-              Locking
+              Shared daemon
             </h3>
             <p className="text-sm leading-6 text-neutral-300">
-              <InlineCode>cycle.lock</InlineCode> serializes concurrent hosts. A
-              lock older than 10 minutes is stolen by the next run.
+              One background process (<InlineCode>daemon.sock</InlineCode> or
+              Windows named pipe) coordinates local writes, shares one current
+              card across working sessions, pauses rotation at idle, exits after
+              45s quiet, and publishes <InlineCode>cache.json</InlineCode> and{" "}
+              <InlineCode>reader-state.json</InlineCode> snapshots (
+              <InlineCode>cycle.lock</InlineCode> is retired).
             </p>
           </div>
         </div>
@@ -555,6 +593,14 @@ export function DocsPageContent({ onSelectSection }: DocsPageContentProps) {
           descriptions are dropped rather than padded, and no prompt, API key,
           or model call is involved.
         </DocsCallout>
+
+        <DocsCallout type="note" title="Node.js 26 LTS & upgrading from 1.x">
+          WaitFeed requires Node.js 26 LTS or later for built-in local storage.
+          Upgrading from 1.x JSON? Re-run <code>npx waitfeed init</code> and
+          restart your tools — WaitFeed migrates existing stories automatically,
+          retires legacy <code>rssUrls</code>, and keeps backups of your
+          previous data files.
+        </DocsCallout>
       </section>
 
       {/* Agents */}
@@ -595,11 +641,11 @@ export function DocsPageContent({ onSelectSection }: DocsPageContentProps) {
         </section>
       ))}
 
-      {/* Channels */}
+      {/* Channels & Sources */}
       <section id="feeds-builtin" className="scroll-mt-24 space-y-6">
         <SectionHeading
-          title="Channels"
-          description="Four built-in sources, all enabled by default. Each one uses the same card format and shared cache."
+          title="Built-in & backend sources"
+          description="Four direct local channels enabled by default, plus two opt-in publisher feeds when backend mode is enabled."
         />
 
         <DocsCardGrid columns={2}>
@@ -608,7 +654,7 @@ export function DocsPageContent({ onSelectSection }: DocsPageContentProps) {
               key={channel.name}
               title={channel.name}
               description={channel.description}
-              meta={channel.sourceUrl}
+              meta={`${channel.sourceUrl} · ${channel.interval} · ${channel.retention}`}
               icon={<ChannelIcon badge={channel.badge} />}
             />
           ))}
@@ -616,53 +662,35 @@ export function DocsPageContent({ onSelectSection }: DocsPageContentProps) {
 
         <div className="space-y-3">
           <h3 className="text-sm font-semibold text-white">
-            Turn channels on or off
+            Opt-in publisher feeds (backend: true)
+          </h3>
+          <DocsCardGrid columns={2}>
+            {BACKEND_CHANNELS.map((channel) => (
+              <DocsCard
+                key={channel.name}
+                title={channel.name}
+                description={channel.description}
+                badge="OPT-IN"
+                meta={`${channel.sourceUrl} · ${channel.cadence} · ${channel.retention}`}
+                icon={<ChannelIcon badge={channel.badge} />}
+              />
+            ))}
+          </DocsCardGrid>
+        </div>
+
+        <div className="space-y-3">
+          <h3 className="text-sm font-semibold text-white">
+            Turn sources on or off
           </h3>
           <Notes
             items={[
-              "In OpenCode, open `/feed` and choose the Sources row. Selecting a channel saves immediately.",
+              "Run `npx waitfeed init` and choose the sources you want after selecting your coding tools.",
+              "In OpenCode, open `/feed` and choose the `Sources` row to toggle built-in channels immediately.",
+              "Set `\"backend\": true` in `~/.config/waitfeed/config.json` (targeting the local backend at `http://127.0.0.1:3001/v1/feed`) to unlock `techcrunch` and `theverge` in `npx waitfeed init` and enable blended ranking.",
               "From any host, edit `sources` in `config.json`. A disabled channel is not contacted by the next fetch.",
-              "All four are on by default; custom RSS feeds are configured separately.",
             ]}
           />
         </div>
-
-        <DocsCallout type="note" title="RSS is a badge, not a channel">
-          Custom feeds always run when configured. There is no fifth built-in
-          channel toggle for RSS.
-        </DocsCallout>
-      </section>
-
-      {/* Custom feeds */}
-      <section id="feeds-custom" className="scroll-mt-24 space-y-5">
-        <SectionHeading
-          title="Custom feeds"
-          description="Add RSS or Atom URLs for engineering blogs, newsletters, and release notes."
-        />
-
-        <p className="max-w-2xl text-sm leading-6 text-neutral-300">
-          Put up to 10 URLs in <InlineCode>rssUrls</InlineCode>. They always run
-          and render with the <InlineCode>RSS</InlineCode> badge.
-        </p>
-
-        <DocsCodeBlock
-          filename="~/.config/waitfeed/config.json"
-          language="json"
-          code={`{
-  "rssUrls": [
-    "https://overreacted.io/rss.xml",
-    "https://jvns.ca/atom.xml"
-  ]
-}`}
-        />
-
-        <Notes
-          items={[
-            "The setup wizard accepts one URL; edit `config.json` for the rest.",
-            "Both RSS and Atom work. A failing feed is skipped, and cached items keep the rotation full.",
-            "Items with thin descriptions are dropped rather than padded.",
-          ]}
-        />
       </section>
 
       {/* Configuration */}
@@ -676,6 +704,7 @@ export function DocsPageContent({ onSelectSection }: DocsPageContentProps) {
           filename="~/.config/waitfeed/config.json"
           language="json"
           code={`{
+  "backend": false,
   "setupDone": true,
   "sources": {
     "hn": true,
@@ -683,9 +712,12 @@ export function DocsPageContent({ onSelectSection }: DocsPageContentProps) {
     "github": true,
     "reddit": true
   },
-  "rssUrls": [],
-  "dwellSeconds": 20,
-  "newsMode": "auto"
+  "dwellSeconds": 12,
+  "newsMode": "auto",
+  "newsModes": {
+    "claude": "auto",
+    "codex": "auto"
+  }
 }`}
         />
 
@@ -708,7 +740,8 @@ export function DocsPageContent({ onSelectSection }: DocsPageContentProps) {
         />
 
         <DocsCallout type="note" title="Safe to hand-edit">
-          Unknown keys and invalid values fall back to defaults. A half-written
+          Unknown keys (including retired legacy <code>rssUrls</code>) and
+          invalid values are ignored and fall back to defaults. A half-written
           file cannot break the ticker.
         </DocsCallout>
       </section>
@@ -717,7 +750,7 @@ export function DocsPageContent({ onSelectSection }: DocsPageContentProps) {
       <section id="config-storage" className="scroll-mt-24 space-y-5">
         <SectionHeading
           title="Local data"
-          description="Everything lives in ~/.config/waitfeed/. Nothing is sent anywhere."
+          description="WaitFeed stores settings, local feed state, and generated snapshots in ~/.config/waitfeed/."
         />
 
         <DocsTable
@@ -736,8 +769,9 @@ export function DocsPageContent({ onSelectSection }: DocsPageContentProps) {
 
         <Notes
           items={[
-            "The cache and reader history are shared by every host on the machine.",
-            "The only network calls are to the feed URLs you keep enabled.",
+            "`waitfeed.db` is the shared local store used by every host; `cache.json` and `reader-state.json` are generated display snapshots.",
+            "WaitFeed checks enabled sources and may visit linked pages after publishing headlines to fill missing descriptions.",
+            "Upgrades automatically keep backups of previous local data files before migrating.",
             "`npx waitfeed remove` deletes this folder; `--keep-data` leaves it in place.",
           ]}
         />
@@ -771,8 +805,8 @@ export function DocsPageContent({ onSelectSection }: DocsPageContentProps) {
 
         <p className="text-sm leading-6 text-neutral-400">
           Host is one of <InlineCode>opencode</InlineCode>,{" "}
-          <InlineCode>claude</InlineCode>, or <InlineCode>agy</InlineCode>.
-          Omit it to change every host.
+          <InlineCode>claude</InlineCode>, <InlineCode>agy</InlineCode>, or{" "}
+          <InlineCode>codex</InlineCode>. Omit it to change every host.
         </p>
       </section>
 

@@ -11,7 +11,7 @@ export interface DocsNavGroup {
 }
 
 /** Keep this in step with packages/waitfeed/package.json. */
-export const WAITFEED_VERSION = "1.3.0";
+export const WAITFEED_VERSION = "2.0.0";
 
 export const DOCS_NAV_GROUPS: DocsNavGroup[] = [
   {
@@ -32,7 +32,7 @@ export const DOCS_NAV_GROUPS: DocsNavGroup[] = [
       {
         id: "architecture",
         label: "How it works",
-        summary: "Shared cache, refresh cycle, and visibility rules",
+        summary: "Shared local storage, sources, and visibility rules",
         group: "Get started",
       },
     ],
@@ -43,7 +43,13 @@ export const DOCS_NAV_GROUPS: DocsNavGroup[] = [
       {
         id: "agent-claude",
         label: "Claude Code",
-        summary: "AbovePrompt band, /feed pane, Ctrl+N",
+        summary: "StatusLine footer, /feed pane, Ctrl+N",
+        group: "Agents",
+      },
+      {
+        id: "agent-codex",
+        label: "Codex CLI",
+        summary: "MCP statusline footer and shell toggles",
         group: "Agents",
       },
       {
@@ -65,14 +71,8 @@ export const DOCS_NAV_GROUPS: DocsNavGroup[] = [
     items: [
       {
         id: "feeds-builtin",
-        label: "Channels",
-        summary: "Hacker News, Dev.to, GitHub Trending, and Reddit",
-        group: "Feeds",
-      },
-      {
-        id: "feeds-custom",
-        label: "Custom feeds",
-        summary: "Add up to 10 RSS or Atom URLs",
+        label: "Channels & Sources",
+        summary: "HN, Dev.to, GitHub, Reddit, plus TechCrunch & The Verge",
         group: "Feeds",
       },
     ],
@@ -83,13 +83,13 @@ export const DOCS_NAV_GROUPS: DocsNavGroup[] = [
       {
         id: "config-schema",
         label: "config.json",
-        summary: "Keys, defaults, and fallback behavior",
+        summary: "Keys, backend opt-in, defaults, and fallbacks",
         group: "Configure",
       },
       {
         id: "config-storage",
         label: "Local data",
-        summary: "Cache, reader history, and lock files",
+        summary: "Local database, snapshots, and background state",
         group: "Configure",
       },
     ],
@@ -119,7 +119,7 @@ export const DOCS_SECTION_IDS = DOCS_NAV_GROUPS.flatMap((group) =>
 );
 
 export interface AgentGuide {
-  key: "opencode" | "claude" | "agy";
+  key: "claude" | "codex" | "opencode" | "agy";
   id: string;
   name: string;
   summary: string;
@@ -141,19 +141,52 @@ export const AGENT_GUIDES: AgentGuide[] = [
     key: "claude",
     id: "agent-claude",
     name: "Claude Code",
-    summary: "AbovePrompt band card and a /feed reader pane.",
+    summary: "Native StatusLine footer card below the prompt and a /feed reader pane.",
     where:
-      "Claude's `AbovePrompt` band, gated on the host's own `isWorking` state.",
+      "Claude Code's native `StatusLine` hook below the prompt (up to 5 rows), gated on `isWorking`.",
     readMore:
-      "Type `/feed` for a reader pane: ↑/↓ move, Enter opens and marks read, Esc closes.",
+      "Type `/feed` for a sticky-cursor reader pane: ↑/↓ or wheel moves cursor, Enter opens the link (leaves history untouched), Esc closes.",
     toggle:
-      "`Ctrl+N` toggles just the card mid-run. init binds it unless the key is already taken.",
-    requires: "Claude Code v2.1.295 or later.",
+      "`Ctrl+N` runs `/waitfeed` to hide or restore just the card mid-run. Use `npx waitfeed toggle claude` from any shell.",
+    requires: "Claude Code v2.1.353 or later and Node.js 26 LTS.",
     notes: [
       "The card disappears when the turn ends, when Claude waits on you, or when you press Esc.",
-      "init stages the scheduler and mod into `~/.claude/waitfeed/` and writes the `SessionStart` hook.",
-      "Re-running init prunes older WaitFeed statusline entries; foreign hooks stay untouched.",
+      "WaitFeed doesn't install a `statusLine` shell command; `npx waitfeed init` stages `scheduler.mjs` + `claude-mod/` under `~/.claude/waitfeed/`, adds `SessionStart` (`--cycle`) + `env.CLAUDE_CODE_PLUGIN_DIRS` in `~/.claude/settings.json`, and binds `Ctrl+N` if free.",
+      "Re-running `init` prunes legacy WaitFeed statusline entries; foreign hooks stay untouched.",
     ],
+  },
+  {
+    key: "codex",
+    id: "agent-codex",
+    name: "Codex CLI",
+    summary: "Custom MCP status line footer while Codex works.",
+    where:
+      "Codex CLI's custom footer (`ui://waitfeed/footer`) while `thread.agent.state` is `working` or `thinking`.",
+    readMore:
+      "Ctrl+Click (Cmd+Click on macOS) any headline link, or toggle visibility via `npx waitfeed toggle codex`.",
+    toggle:
+      "No host keybinding; run `npx waitfeed toggle codex` (or `hide` / `show` / `auto`) from any shell.",
+    requires: "Codex CLI with custom status lines (e.g. rust-v0.177.4+) and Node.js 26 LTS.",
+    notes: [
+      "Preserves built-in footer items (model, reasoning, project, context usage) below the story card.",
+      "If Custom status line is disabled, enable it in `/experimental` and restart Codex.",
+      "If another status line provider is active, pick WaitFeed in `/statusline` after restarting.",
+      "`npx waitfeed init` registers `waitfeed` in `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`) and stages bundles in `~/.codex/waitfeed/`.",
+    ],
+    setup: {
+      label: "Codex config.toml entries",
+      filename: "~/.codex/config.toml",
+      language: "toml",
+      code: `[mcp_servers.waitfeed]
+command = "node"
+args = ["~/.codex/waitfeed/statusline.mjs"]
+
+[features]
+tui_extensions_statusline = true
+
+[tui]
+status_line_provider = { server = "waitfeed", tool = "waitfeed_statusline" }`,
+    },
   },
   {
     key: "opencode",
@@ -166,11 +199,11 @@ export const AGENT_GUIDES: AgentGuide[] = [
       "Type `/feed`. OpenCode's native popup handles search and scrolling; choose the Sources row to toggle channels.",
     toggle:
       "`Ctrl+O` hides or restores the card during a run. The dismissal lasts the current turn.",
-    requires: "OpenCode with the v2 plugin API.",
+    requires: "OpenCode with the v2 plugin API and Node.js 26 LTS.",
     notes: [
-      "The TUI renders from `cache.json`; it never fetches feeds itself.",
+      "OpenCode talks to the shared local daemon and reads generated snapshots (`cache.json` and `reader-state.json`) for `/feed` and offline fallback — it never fetches feeds directly.",
       "At idle, the prompt and footer stay completely untouched.",
-      "A disabled channel is not contacted by the next fetch cycle.",
+      "Choosing `Sources` in `/feed` toggles built-in channels and saves immediately to `config.json`; a disabled channel is not contacted by the next fetch.",
     ],
     setup: {
       label: "Manual plugin setup",
@@ -191,12 +224,12 @@ export const AGENT_GUIDES: AgentGuide[] = [
     readMore:
       "Ctrl+Click a headline link to open it. On macOS, use Cmd+Click.",
     toggle:
-      "AGY has no keybinding API. Run `npx waitfeed toggle` (or `hide` / `show` / `auto`) from any shell.",
-    requires: "Google Antigravity with the `agy` statusline.",
+      "AGY has no keybinding API. Run `npx waitfeed toggle agy` (or `hide` / `show` / `auto`) from any shell.",
+    requires: "Google Antigravity with the `agy` statusline and Node.js 26 LTS.",
     notes: [
       "Splash, idle, error, and unknown states print nothing.",
       "init stages the statusline bundle and points `~/.gemini/antigravity-cli/settings.json` at it.",
-      "The card shares the same cache and channel settings as the other hosts.",
+      "Shares the local background process, shared store (`waitfeed.db`), and channel settings with the other hosts.",
     ],
   },
 ];
@@ -207,24 +240,51 @@ export const BUILTIN_CHANNELS = [
     name: "Hacker News",
     description: "Top stories and discussions from news.ycombinator.com.",
     sourceUrl: "news.ycombinator.com",
+    interval: "5 min",
+    retention: "36 h",
   },
   {
     badge: "DEV",
     name: "Dev.to",
     description: "Practical posts, tutorials, and writeups from dev.to.",
     sourceUrl: "dev.to",
+    interval: "15 min",
+    retention: "3 d",
   },
   {
     badge: "GH",
     name: "GitHub Trending",
     description: "Repositories created in the last 7 days, ranked by stars.",
     sourceUrl: "github.com",
+    interval: "30 min",
+    retention: "7 d",
   },
   {
     badge: "REDDIT",
     name: "Reddit r/programming",
     description: "Community threads from reddit.com/r/programming.",
     sourceUrl: "reddit.com/r/programming",
+    interval: "10 min",
+    retention: "36 h",
+  },
+];
+
+export const BACKEND_CHANNELS = [
+  {
+    badge: "TC",
+    name: "TechCrunch",
+    description: "Startups, AI & venture news from techcrunch.com.",
+    sourceUrl: "techcrunch.com",
+    cadence: "10 min (backend)",
+    retention: "72 h",
+  },
+  {
+    badge: "VERGE",
+    name: "The Verge",
+    description: "Tech culture, platforms & hardware from theverge.com.",
+    sourceUrl: "theverge.com",
+    cadence: "10 min (backend)",
+    retention: "72 h",
   },
 ];
 
@@ -237,6 +297,13 @@ export interface ConfigOption {
 
 export const CONFIG_OPTIONS: ConfigOption[] = [
   {
+    key: "backend",
+    type: "boolean",
+    defaultValue: "false",
+    description:
+      "Optional opt-in for the local feed backend (`http://127.0.0.1:3001/v1/feed`), unlocking `techcrunch`, `theverge`, and blended ranking.",
+  },
+  {
     key: "setupDone",
     type: "boolean",
     defaultValue: "false",
@@ -246,19 +313,14 @@ export const CONFIG_OPTIONS: ConfigOption[] = [
   {
     key: "sources",
     type: "object",
-    defaultValue: "all true",
-    description: "Per-channel switches: `hn`, `devto`, `github`, `reddit`.",
-  },
-  {
-    key: "rssUrls",
-    type: "string[]",
-    defaultValue: "[]",
-    description: "RSS or Atom URLs. Values beyond 10 are ignored.",
+    defaultValue: "built-ins true",
+    description:
+      "Per-channel switches: `hn`, `devto`, `github`, `reddit`, plus `techcrunch` and `theverge` when `backend` is `true`.",
   },
   {
     key: "dwellSeconds",
     type: "number",
-    defaultValue: "20",
+    defaultValue: "12",
     description:
       "Seconds each card stays while the agent works. Clamped to 5–120.",
   },
@@ -273,7 +335,7 @@ export const CONFIG_OPTIONS: ConfigOption[] = [
     key: "newsModes",
     type: "object (optional)",
     defaultValue: "—",
-    description: "Per-host overrides: `opencode`, `claude`, `agy`.",
+    description: "Per-host overrides: `opencode`, `claude`, `agy`, `codex`.",
   },
 ];
 
@@ -310,7 +372,7 @@ export const CLI_COMMANDS: CliCommand[] = [
   {
     command: "npx waitfeed remove",
     summary: "Remove integrations and delete `~/.config/waitfeed/`.",
-    note: "`--keep-data` keeps settings and cache.",
+    note: "`--keep-data` keeps settings, local history, and snapshots.",
   },
   {
     command: "npx waitfeed --version",
@@ -327,51 +389,67 @@ export interface LocalFile {
 
 export const LOCAL_FILES_EXPLAINED: LocalFile[] = [
   {
+    path: "~/.config/waitfeed/waitfeed.db",
+    role: "Local store",
+    detail:
+      "Story queue, per-provider schedules, rotation clock, and display history.",
+    retention: "90 items · 7 d history",
+  },
+  {
     path: "~/.config/waitfeed/config.json",
     role: "Settings",
-    detail: "Channels, RSS URLs, dwell time, and visibility modes.",
+    detail:
+      "Channel switches, optional backend flag, dwell time, and visibility modes.",
     retention: "Until removed",
   },
   {
     path: "~/.config/waitfeed/cache.json",
-    role: "Story cache",
-    detail: "Fetched items shared by every host.",
-    retention: "90 items · 36 h",
+    role: "Queue snapshot",
+    detail: "Atomically generated from the local store for quick reads.",
+    retention: "Live snapshot",
   },
   {
     path: "~/.config/waitfeed/reader-state.json",
-    role: "Reader history",
-    detail: "`read` and `glanced` marks used to avoid repeats.",
-    retention: "36 h",
+    role: "History snapshot",
+    detail: "Generated snapshot of 7-day display history.",
+    retention: "7 d",
   },
   {
-    path: "~/.config/waitfeed/cycle.lock",
-    role: "Fetch lock",
-    detail: "Serializes fetch cycles across hosts.",
-    retention: "Stolen after 10 min",
+    path: "~/.config/waitfeed/device-id",
+    role: "Backend ID",
+    detail: "Random UUIDv4 created only if you opt into `backend: true`.",
+    retention: "Until removed",
   },
 ];
 
 export const BEGINNER_FAQS = [
   {
     q: "Why is no card showing?",
-    a: "WaitFeed is quiet at idle. Start a task in your agent and give the first fetch a few seconds. If you previously ran `npx waitfeed hide`, run `npx waitfeed show` or `toggle`.",
+    a: "WaitFeed is quiet at idle. Start a task in your agent and give the first fetch a few seconds. If you previously ran `npx waitfeed hide`, run `npx waitfeed show` or `toggle` (in Codex CLI, also check `/experimental` and `/statusline`).",
   },
   {
     q: "Does it use tokens, API keys, or my code?",
-    a: "No. There is no LLM call, no API key, and no telemetry. WaitFeed reads feed URLs and writes local files; it never reads your prompts or source files.",
+    a: "No. WaitFeed fetches stories from the sources you enable and stores them locally. It never reads your prompts or source files.",
   },
   {
     q: "Can I use it with more than one agent?",
-    a: "Yes. All hosts share `~/.config/waitfeed/`. One fetch cycle fills the cache, and `cycle.lock` keeps concurrent hosts from racing.",
+    a: "Yes. Claude Code, Codex CLI, OpenCode, and Antigravity all share `~/.config/waitfeed/waitfeed.db` through one local background process (`daemon.sock` or a Windows named pipe). Active sessions stay in sync and never race on downloads.",
   },
   {
-    q: "How do I add a blog or newsletter?",
-    a: "Add up to 10 RSS or Atom URLs to `rssUrls`. The setup wizard accepts one URL; edit `config.json` for the rest. Custom items show the `RSS` badge.",
+    q: "How do I change which sources appear (including TechCrunch & The Verge)?",
+    a: "Run `npx waitfeed init` and select the channels you want. In OpenCode, you can also open `/feed` and choose `Sources`. To enable `TechCrunch` and `The Verge`, set `\"backend\": true` in `~/.config/waitfeed/config.json` and re-run `npx waitfeed init` (or toggle `techcrunch` / `theverge` in `sources`). Your choices apply across all four tools.",
+  },
+  {
+    q: "Why does WaitFeed require Node.js 26 LTS (and what about @opentui/core warnings)?",
+    a: "WaitFeed v2 uses built-in local storage features in Node.js 26 LTS so there are no native add-ons to compile. If you run `npm install waitfeed` directly, npm may print an engine warning for `@opentui/core` — that dependency is OpenCode's TUI runtime inside OpenCode itself. Use `npx waitfeed init` to set up hosts cleanly.",
+  },
+  {
+    q: "How do I upgrade from WaitFeed 1.x JSON?",
+    a: "Install Node.js 26 LTS, close older sessions, and run `npx waitfeed init` to update staged hooks and bundles. WaitFeed automatically migrates existing stories and history into the local store, retires legacy `rssUrls`, and keeps automatic backups of your previous JSON files.",
   },
   {
     q: "Can I hide one agent without hiding the others?",
-    a: "Yes. `npx waitfeed hide claude` writes `newsModes.claude`; the other hosts keep their own mode.",
+    a: "Yes. `npx waitfeed hide claude` or `npx waitfeed toggle codex` writes that host's entry under `newsModes`; the other hosts keep their own mode.",
   },
   {
     q: "Can the card stay on at idle?",
@@ -379,10 +457,10 @@ export const BEGINNER_FAQS = [
   },
   {
     q: "What does remove delete?",
-    a: "`npx waitfeed remove` removes WaitFeed's entries and staged files from each host, then deletes `~/.config/waitfeed/`. Add `--keep-data` to keep the data folder. Other plugins and hooks are untouched.",
+    a: "`npx waitfeed remove` removes WaitFeed's entries and staged files from each host (including Claude hooks, Codex `config.toml` entries, OpenCode, and Antigravity), then deletes `~/.config/waitfeed/`. Add `--keep-data` to keep the data folder. Other plugins and hooks are untouched.",
   },
   {
     q: "What happens if config.json is invalid?",
-    a: "Unknown keys and invalid values are ignored; missing values fall back to defaults. A hand-edited file cannot break the ticker.",
+    a: "Unknown keys (including legacy `rssUrls`) and invalid values are ignored; missing values fall back to defaults. A hand-edited file cannot break the ticker.",
   },
 ];

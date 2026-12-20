@@ -88,7 +88,7 @@ Consumer-machine safety — the "works in dev, breaks on install" bug class, enf
 
 Claude Code adapter:
 
-- The card rides the host's `AbovePrompt` band (`claude-mod/hooks/register.js`), gated on the host's own `e.props.isWorking` — no ledger, no statusline. The retired statusline-era design (ledger, instant-paint flip, Esc transcript watcher) is gone; init still prunes its leftovers, so read the migration note in `packages/waitfeed/claude/README.md` before touching hook wiring.
+- The card rides the host's native `StatusLine` below the prompt (`claude-mod/hooks/register.js`), gated on the host's own `e.props.isWorking` — no ledger or external status line command. The retired statusline-era design (ledger, instant-paint flip, Esc transcript watcher) is gone; init still prunes its leftovers, so read the migration note in `packages/waitfeed/claude/README.md` before touching hook wiring.
 
 ## Release checklist
 

@@ -71,7 +71,16 @@ export function DocsCard({
     return (
       <a
         href={href}
-        onClick={onClick}
+        onClick={
+          onClick
+            ? (e) => {
+                if (href.startsWith("#")) {
+                  e.preventDefault();
+                }
+                onClick();
+              }
+            : undefined
+        }
         className="block focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-neutral-400 rounded-xl"
       >
         {content}

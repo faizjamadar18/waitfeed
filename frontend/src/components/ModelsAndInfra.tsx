@@ -12,27 +12,24 @@ interface FeedRow {
 }
 
 const ROWS: FeedRow[] = [
-  { source: "HACKER NEWS", content: "TOP TECH DISCUSSIONS", refresh: "HOURLY" },
-  { source: "GITHUB TRENDING", content: "TRENDING OPEN SOURCE TOOLS", refresh: "DAILY" },
-  { source: "DEV.TO", content: "TUTORIALS & CODE GUIDES", refresh: "CONTINUOUS" },
-  { source: "REDDIT", content: "DEVELOPER COMMUNITIES", refresh: "HOURLY" },
-  { source: "TECH BLOGS", content: "ENGINEERING TEAM POSTS", refresh: "DAILY" },
-  { source: "CUSTOM RSS", content: "ANY FEED OR BLOG YOU ADD", refresh: "REAL-TIME" },
+  { source: "HACKER NEWS", content: "TOP TECH DISCUSSIONS", refresh: "5 MIN" },
+  { source: "GITHUB", content: "POPULAR NEW PROJECTS", refresh: "30 MIN" },
+  { source: "DEV.TO", content: "TUTORIALS & CODE GUIDES", refresh: "15 MIN" },
+  { source: "REDDIT", content: "R/PROGRAMMING", refresh: "10 MIN" },
+  { source: "TECHCRUNCH", content: "STARTUPS & FUNDING", refresh: "10 MIN" },
+  { source: "THE VERGE", content: "GADGETS & TECH CULTURE", refresh: "10 MIN" },
 ];
 
 // Timeline parameters from specification (10,000ms infinite loop)
 const CYCLE_DURATION = 10000;
 
-// The inset feed card is laid out once at 800 × 229 — the reference's 80%-wide
-// card proportions — and scaled as one unit, so the whole table shrinks with the
-// image instead of reflowing into unreadable columns on phones.
+// Scale the whole table with the image so columns stay aligned on phones.
 const CARD_DESIGN_WIDTH = 800;
-const CARD_DESIGN_HEIGHT = 229;
-const ROW_OUTLINE_AT = [800, 2700, 3100, 3500, 3900, 4300];
-const ROW_TEXT_AT = [950, 2850, 3250, 3650, 4050, 4450];
-const ROW_ACTIVE_AT = [2000, 3600, 4300, 4900, 5300, 5700];
-const ROW_DONE_AT = [4300, 4900, 5300, 5700, 6000, 6400];
-const ROW_VANISH_AT = [9200, 9300, 9400, 9500, 9600, 9700];
+const ROW_OUTLINE_AT = [700, 1250, 1800, 2350, 2900, 3450];
+const ROW_TEXT_AT = [850, 1400, 1950, 2500, 3050, 3600];
+const ROW_ACTIVE_AT = [1500, 2500, 3500, 4500, 5500, 6500];
+const ROW_DONE_AT = [3100, 4100, 5100, 6100, 7100, 8000];
+const ROW_VANISH_AT = [9100, 9180, 9260, 9340, 9420, 9500];
 const VANISH_DURATION = 250;
 
 function subscribeReducedMotion(callback: () => void) {
@@ -160,9 +157,9 @@ export function ModelsAndInfra() {
             transition={transitionWithDelay(0.05)}
             className="text-[32px] min-[810px]:text-[36px] min-[1200px]:text-[40px] font-parabole font-normal leading-[1.1] tracking-[-0.04em] text-[#191918] max-w-180"
           >
-            Real-time engineering feeds from{" "} <br className="hidden min-[810px]:inline" />
+            Developer news from{" "} <br className="hidden min-[810px]:inline" />
             <strong className="font-display font-normal text-black">
-              primary developer networks
+              six live tech sources
             </strong>
           </motion.h2>
           <motion.p
@@ -172,8 +169,9 @@ export function ModelsAndInfra() {
             transition={transitionWithDelay(0.1)}
             className="text-[16px] text-[#191918]/60 font-parabole leading-relaxed max-w-160"
           >
-            Direct streaming ingestion from Hacker News, GitHub Trending, Dev.to,
-            Reddit and custom RSS. Dispatched straight to your terminal.
+            Choose which stories reach your terminal across Hacker News, GitHub,
+            DEV.to and Reddit locally — plus opt-in TechCrunch and The Verge via
+            backend.
           </motion.p>
         </div>
 
@@ -193,15 +191,12 @@ export function ModelsAndInfra() {
             className="w-full h-full object-cover select-none"
           />
 
-          {/* Reference card: 80% of the image, at the 800:229 design size and
-              scaled as one unit, so the table shrinks with the frame instead of
-              reflowing into unreadable columns. */}
+          {/* Let the card height follow the number of sources. */}
           <div
             ref={cardRef}
             className="absolute left-1/2 top-1/2 z-10 flex flex-col justify-start select-none overflow-hidden px-[19px] py-4"
             style={{
               width: CARD_DESIGN_WIDTH,
-              height: CARD_DESIGN_HEIGHT,
               transform: `translate(-50%, -50%) scale(${cardScale})`,
               visibility: cardScale > 0 ? "visible" : "hidden",
               backgroundColor: "rgba(245, 241, 230, 0.80)",

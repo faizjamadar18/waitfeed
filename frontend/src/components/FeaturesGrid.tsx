@@ -39,7 +39,7 @@ const FEATURES: FeatureCardItem[] = [
   },
   {
     id: "f3",
-    title: "36h persistent pool",
+    title: "7-day display history",
     number: "No. 3",
     icon: BranchIcon,
   },
@@ -51,7 +51,7 @@ const FEATURES: FeatureCardItem[] = [
   },
   {
     id: "f5",
-    title: "tri-agent support",
+    title: "four-agent support",
     number: "No. 5",
     icon: PlugIcon,
   },
@@ -103,7 +103,7 @@ export function FeaturesGrid() {
             transition={transitionWithDelay(0.1)}
             className="text-base font-parabole leading-normal tracking-normal text-[#191918]/60 max-w-160"
           >
-            Zero ads, zero accounts, zero cloud backends. A local-first developer intelligence layer built specifically for the latency windows of autonomous coding agents.
+            Zero ads, zero accounts, zero API keys. Local-first by default — with an optional backend for publisher feeds — built for the wait windows of coding agents.
           </motion.p>
         </div>
 
