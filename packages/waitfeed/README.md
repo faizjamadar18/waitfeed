@@ -1,7 +1,7 @@
 # WaitFeed
 
 [![npm version](https://img.shields.io/npm/v/waitfeed?style=flat-square&label=npm&color=fcaa2d)](https://www.npmjs.com/package/waitfeed)
-[![Total npm downloads](https://img.shields.io/npm/dt/waitfeed?style=flat-square&label=total%20downloads)](https://www.npmjs.com/package/waitfeed)
+[![downloads](https://img.shields.io/badge/downloads-2K%2B-4c1?style=flat-square)](https://www.npmjs.com/package/waitfeed)
 [![license](https://img.shields.io/npm/l/waitfeed?style=flat-square&label=license)](https://github.com/faizjamadar18/waitfeed/blob/main/LICENSE)
 [![node](https://img.shields.io/node/v/waitfeed?style=flat-square&label=node)](https://github.com/faizjamadar18/waitfeed/blob/main/packages/waitfeed/package.json)
 [![CI](https://img.shields.io/github/actions/workflow/status/faizjamadar18/waitfeed/ci.yml?label=CI&style=flat-square&branch=main)](https://github.com/faizjamadar18/waitfeed/actions/workflows/ci.yml)
