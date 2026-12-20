@@ -140,7 +140,7 @@ before asking again.
 ### Try backend mode on one computer
 
 Use a development build with the updated scheduler. After the database and
-Redis setup above, run `npm --prefix backend start` and leave it running.
+Redis setup above, set `WAITFEED_BACKEND_URL=http://127.0.0.1:3001` in the environment that starts the daemon. Then run `npm --prefix backend start` and leave it running.
 Set `"backend": true` at the top level of `~/.config/waitfeed/config.json`.
 Keep your existing settings. The daemon reads this setting on the next
 activity update. Remove it or set it to `false` to return to local mode.
@@ -172,7 +172,7 @@ with usable saved stories. The ticker hides when the queue runs out.
 5. For a hosted trial, use the updated scheduler with `"backend": true`.
    Set `WAITFEED_BACKEND_URL` to the public HTTPS origin without a path
    in the environment that starts the shared daemon. Restart the daemon
-   after changing this value. Unset it to use the localhost server again.
+   after changing this value. Unset it to use WaitFeed’s hosted service again.
    Keep all database and Redis credentials off the client.
 
 ### Compare story order

@@ -299,9 +299,9 @@ export const CONFIG_OPTIONS: ConfigOption[] = [
   {
     key: "backend",
     type: "boolean",
-    defaultValue: "false",
+    defaultValue: "true (new installs)",
     description:
-      "Optional opt-in for the local feed backend (`http://127.0.0.1:3001/v1/feed`), unlocking `techcrunch`, `theverge`, and blended ranking.",
+      "Use the hosted WaitFeed service for ranked stories and optional publisher feeds. Set to false for direct downloads.",
   },
   {
     key: "setupDone",
@@ -417,7 +417,7 @@ export const LOCAL_FILES_EXPLAINED: LocalFile[] = [
   {
     path: "~/.config/waitfeed/device-id",
     role: "Backend ID",
-    detail: "Random UUIDv4 created only if you opt into `backend: true`.",
+    detail: "Random UUIDv4 created for the hosted feed.",
     retention: "Until removed",
   },
 ];
@@ -429,7 +429,7 @@ export const BEGINNER_FAQS = [
   },
   {
     q: "Does it use tokens, API keys, or my code?",
-    a: "No. WaitFeed fetches stories from the sources you enable and stores them locally. It never reads your prompts or source files.",
+    a: "No. Hosted requests send a random device ID, source choices and story IDs to WaitFeed. It never reads your prompts or source files.",
   },
   {
     q: "Can I use it with more than one agent?",
@@ -441,7 +441,7 @@ export const BEGINNER_FAQS = [
   },
   {
     q: "Why does WaitFeed require Node.js 26 LTS (and what about @opentui/core warnings)?",
-    a: "WaitFeed v2 uses built-in local storage features in Node.js 26 LTS so there are no native add-ons to compile. If you run `npm install waitfeed` directly, npm may print an engine warning for `@opentui/core` — that dependency is OpenCode's TUI runtime inside OpenCode itself. Use `npx waitfeed init` to set up hosts cleanly.",
+    a: "WaitFeed uses built-in local storage features in Node.js 26 LTS so there are no native add-ons to compile. If you run `npm install waitfeed` directly, npm may print an engine warning for `@opentui/core` — that dependency is OpenCode's TUI runtime inside OpenCode itself. Use `npx waitfeed init` to set up hosts cleanly.",
   },
   {
     q: "How do I upgrade from WaitFeed 1.x JSON?",

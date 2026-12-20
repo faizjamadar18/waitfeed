@@ -346,7 +346,7 @@ export function DocsPageContent({ onSelectSection }: DocsPageContentProps) {
           <p className="max-w-2xl text-base leading-7 text-neutral-400 sm:text-lg">
             WaitFeed shows a rotating tech-news card while Claude Code, Codex
             CLI, OpenCode, or Antigravity works. It disappears at idle —
-            local-first storage with an optional backend for publisher feeds,
+            local playback with a hosted feed or direct downloads,
             and zero LLM calls or API keys.
           </p>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 font-mono text-[11px] uppercase tracking-wider text-neutral-500">
@@ -645,7 +645,7 @@ export function DocsPageContent({ onSelectSection }: DocsPageContentProps) {
       <section id="feeds-builtin" className="scroll-mt-24 space-y-6">
         <SectionHeading
           title="Built-in & backend sources"
-          description="Four direct local channels enabled by default, plus two opt-in publisher feeds when backend mode is enabled."
+          description="New installs use a hosted feed with three default sources and two optional publishers. Direct mode also offers Reddit."
         />
 
         <DocsCardGrid columns={2}>
@@ -686,7 +686,7 @@ export function DocsPageContent({ onSelectSection }: DocsPageContentProps) {
             items={[
               "Run `npx waitfeed init` and choose the sources you want after selecting your coding tools.",
               "In OpenCode, open `/feed` and choose the `Sources` row to toggle built-in channels immediately.",
-              "Set `\"backend\": true` in `~/.config/waitfeed/config.json` (targeting the local backend at `http://127.0.0.1:3001/v1/feed`) to unlock `techcrunch` and `theverge` in `npx waitfeed init` and enable blended ranking.",
+              "Use `npx waitfeed init --hosted` for ranked stories from WaitFeed or `npx waitfeed init --local` for direct downloads. Hosted requests share a random device ID, selected sources and story IDs.",
               "From any host, edit `sources` in `config.json`. A disabled channel is not contacted by the next fetch.",
             ]}
           />

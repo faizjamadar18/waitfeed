@@ -20,17 +20,25 @@ You can expect an initial response within a few days. Please include:
 
 ## Supported versions
 
-Fixes land on the latest published `1.x` release. Older versions are not
+Fixes land on the latest published release. Older versions are not
 patched — upgrade to the newest `waitfeed`.
 
 ## Scope and design notes
 
-WaitFeed is designed to be small and local, which keeps the attack surface
-small:
+New installs use the hosted feed. The daemon sends a random device ID,
+enabled sources and story IDs (displayed, playing and queued) to
+`https://waitfeed-backend.onrender.com`. The service uses these to avoid
+repeats. Feed requests exclude your prompts, project paths and code.
+Settings and playback history stay in SQLite on your computer.
 
-- **No server, no accounts, no telemetry.** The CLI talks only to the feed
-  URLs you enable and to your hosts' own config files.
-- **No API keys or secrets**, so there is nothing to leak from a config file.
+Run `npx waitfeed init --local` to fetch directly from Hacker News, DEV,
+GitHub and Reddit instead. Existing local installs keep their mode on
+upgrade. Use `npx waitfeed init --hosted` to switch to the hosted feed.
+Hosted mode offers Hacker News, DEV and GitHub plus optional TechCrunch and
+The Verge. The server ranks stories and sends up to 20 at a time. The
+daemon requests more when fewer than three are waiting. Saved stories can
+play while the server wakes up. A first request can take about a minute.
+
 - **Fetched content is untrusted display data.** Headlines and descriptions
   are rendered as text. If you find a path where feed content is interpreted
   as a command, a path, or code rather than shown, that is a vulnerability —

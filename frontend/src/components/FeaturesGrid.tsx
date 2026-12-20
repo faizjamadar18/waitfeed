@@ -57,7 +57,7 @@ const FEATURES: FeatureCardItem[] = [
   },
   {
     id: "f6",
-    title: "100% local & keyless",
+    title: "No accounts or API keys",
     number: "No. 6",
     icon: ShieldIcon,
   },

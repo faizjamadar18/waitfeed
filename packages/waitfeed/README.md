@@ -12,7 +12,7 @@
 > In OpenCode and Claude Code, `/feed` opens the fullscreen reader.
 > One key hides the card while the agent works (`Ctrl+O` in OpenCode,
 > `Ctrl+N` in Claude Code; `npx waitfeed toggle` anywhere).
-> **No ads. No accounts. No server. No API keys.**
+> **No ads. No accounts. No API keys.**
 
 Every card is real news — a headline, a short blurb from the fetched data,
 and the origin link underneath. If a source goes offline, the ticker keeps
@@ -170,29 +170,26 @@ belonged to.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `sources` | all on | per-channel switches: `hn`, `devto`, `github`, `reddit` |
+| `backend` | `true` on new setups | Use the hosted feed. Set to `false` for direct feeds. |
+| `sources` | varies by mode | `hn`, `devto`, `github`, `reddit` (direct), `techcrunch` and `theverge` (hosted) |
 | `dwellSeconds` | `12` | card hold time during a run (5–120s) |
 | `newsMode` | `"auto"` | `"auto"` shows the card only while the agent works, `"hide"` forces it off mid-run; nothing renders at idle (`"show"` is a legacy alias of `"auto"`) |
 | `newsModes` | — | optional per-host overrides (`opencode`/`claude`/`agy`/`codex`) set by `npx waitfeed hide <host>` |
 | `setupDone` | `false` | set by your first keypress inside the reader |
 
-Data lives locally in `~/.config/waitfeed/`. The daemon checks enabled feeds
-at startup and while working. Normal intervals are 5 minutes for Hacker News,
-10 for Reddit, 15 for DEV and 30 for GitHub. With fewer than five
-upcoming stories, it may check sooner, at most once a minute per source.
-Each source follows its own retry delays.
+New installs use the hosted feed. The daemon sends a random device ID,
+enabled sources and story IDs (displayed, playing and queued) to
+`https://waitfeed-backend.onrender.com`. The service uses these to avoid
+repeats. Feed requests exclude your prompts, project paths and code.
+Settings and playback history stay in SQLite on your computer.
 
-WaitFeed starts with top Hacker News stories and popular DEV articles from
-the last day, plus GitHub repositories created in the last week with more
-than 50 stars. Reddit stories come from the built-in r/programming feed.
-When supplies run low, each ranked source checks the first page for new
-hits and can scan two more pages per check. If the queue is still short,
-WaitFeed tries three days of popular DEV articles, then the latest Hacker
-News and DEV posts. It displays the selected stories newest first.
-
-New headlines enter the queue as each source responds. The current card
-finishes first. WaitFeed can visit linked pages for missing descriptions
-after publishing the headlines. Offline sessions keep using saved stories.
+Run `npx waitfeed init --local` to fetch directly from Hacker News, DEV,
+GitHub and Reddit instead. Existing local installs keep their mode on
+upgrade. Use `npx waitfeed init --hosted` to switch to the hosted feed.
+Hosted mode offers Hacker News, DEV and GitHub plus optional TechCrunch and
+The Verge. The server ranks stories and sends up to 20 at a time. The
+daemon requests more when fewer than three are waiting. Saved stories can
+play while the server wakes up. A first request can take about a minute.
 
 ## Honest limits
 
@@ -205,7 +202,7 @@ after publishing the headlines. Offline sessions keep using saved stories.
   description, and the origin link. There is no LLM in the loop, so the
   project stays free of API keys by design.
 - First run: the ticker stays honestly empty for a few seconds until the
-  first fetch lands.
+  first fetch lands. A sleeping server can take longer.
 
 ## Requirements
 
