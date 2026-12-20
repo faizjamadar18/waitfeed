@@ -5,7 +5,7 @@ import { basename, join } from "node:path"
 import { createInterface } from "node:readline"
 import { getHostNewsMode, loadConfig } from "../../core/config"
 import { requestFeed } from "../../core/daemon-client"
-import { MUTED, badgeColor, formatMeta, isContextDuplicate, linkLabel, type FeedItem } from "../../core/ticker"
+import { MUTED, badgeColor, formatMeta, isContextDuplicate, linkLabel, truncateSentence, visibleStory, type FeedItem } from "../../core/ticker"
 
 const uri = "ui://waitfeed/footer"
 const resource = { name: "footer", uri, mimeType: "application/json" }
@@ -55,9 +55,20 @@ function status(state: Snapshot) {
 
 const clean = (s: string) => s.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim().slice(0, 1000)
 
+// Codex omits the viewport from MCP snapshots. Use the shell width when
+// available, allowing two columns on each side and three for indentation.
+const columns = Number(process.env.COLUMNS)
+const descriptionWidth = (Number.isInteger(columns) && columns > 8 ? columns : 80) - 4 - 3
+
 async function render(state: Snapshot) {
   const run = state.thread?.agent?.state
-  const busy = (run === "working" || run === "thinking") && getHostNewsMode(await loadConfig(dir), "codex") !== "hide"
+  const cfg = run === "working" || run === "thinking" ? await loadConfig(dir) : null
+  const busy = cfg !== null && getHostNewsMode(cfg, "codex") !== "hide"
+  // A disabled source should give way on this redraw, even mid-card.
+  if (busy && current && !visibleStory(current, cfg)) {
+    current = null
+    nextCheck = 0
+  }
   if (busy !== active || (busy && Date.now() >= nextCheck)) {
     active = busy
     if (!active) current = null
@@ -70,8 +81,9 @@ async function render(state: Snapshot) {
     } catch { /* Keep the last headline until the daemon recovers. */ }
   }
   const children = []
-  if (busy && current) {
-    const { source, title, score, time, context, url } = current
+  const card = busy && current ? visibleStory(current, cfg) : undefined
+  if (card) {
+    const { source, title, score, time, context, url } = card
     const badge = { type: "text", props: { color: badgeColor(source) }, children: ["▍ [" + clean(source) + "]"] }
     const heading = { type: "text", children: [badge, " " + clean(title)] }
     const meta = formatMeta(score, time)
@@ -82,7 +94,7 @@ async function render(state: Snapshot) {
     // Leave room for the link in Codex's height-limited footer.
     const muted = { color: MUTED, preserveWhitespace: true, maxLines: 1 }
     if (context && !isContextDuplicate(title, context)) {
-      children.push({ type: "text", props: muted, children: ["   " + clean(context)] })
+      children.push({ type: "text", props: muted, children: ["   " + truncateSentence(clean(context), descriptionWidth)] })
     }
     const href = URL.parse(url)
     if (href && /^https?:$/.test(href.protocol) && href.href.length <= 4096) {

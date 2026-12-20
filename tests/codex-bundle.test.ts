@@ -2,9 +2,62 @@ import { spawn } from "node:child_process"
 import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { createInterface } from "node:readline"
 import { text } from "node:stream/consumers"
 import { expect, it } from "vitest"
 import { stopDaemon } from "../packages/waitfeed/core/daemon-client"
+import { normalizeConfig, saveConfig } from "../packages/waitfeed/core/config"
+import { saveBackend } from "../packages/waitfeed/core/storage"
+
+it("Codex follows backend source changes and hiding during a single turn", { timeout: 15000 }, async () => {
+  const bundle = join(import.meta.dirname, "../packages/waitfeed/codex/dist/statusline.mjs")
+  const dir = await mkdtemp(join(tmpdir(), "waitfeed-codex-"))
+  const child = spawn(process.execPath, [bundle, "--data-dir", dir], {
+    timeout: 12000, env: { ...process.env, COLUMNS: "80" },
+  })
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  let id = 0
+  async function render(state: string) {
+    const snapshot = { thread: { agent: { state } } }
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, method: "resources/read", params: {
+      uri: "ui://waitfeed/footer", _meta: { "com.openai/codex-statusline-state": snapshot },
+    } }) + "\n")
+    const line = await lines.next()
+    if (line.done) throw new Error("Codex footer exited before replying")
+    const response = JSON.parse(line.value)
+    return response.result.contents[0].text
+  }
+  try {
+    const cfg = normalizeConfig({ backend: true, sources: { github: false, reddit: false } })
+    await saveConfig(cfg, dir)
+    const now = Date.now()
+    const stories = Array.from({ length: 5 }, (_, i) => ({
+      serverId: i + 1, item: { id: "news-" + i, source: i ? "DEV" : "HN", title: "Story " + (i + 1),
+        context: i ? "Long description ".repeat(8) : "First sentence. Second sentence. " + "Extra detail ".repeat(8),
+        time: now, url: "https://example.org/" + (i + 1) },
+    }))
+    saveBackend(dir, stories, "HN,DEV", now)
+    const first = await render("working")
+    expect(first).toContain("Story 1")
+    expect(JSON.parse(first).children[1].children).toEqual(["   First sentence. Second sentence."])
+    cfg.sources.hn = false
+    saveBackend(dir, stories.slice(1), "DEV", now)
+    await saveConfig(cfg, dir)
+    const next = await render("thinking")
+    expect(next).toContain("Story 2")
+    expect(JSON.parse(next).children[1].children).toEqual(["   " + "Long description ".repeat(4) + "Long…"])
+    expect(next).toContain("https://example.org/2")
+    await saveConfig({ ...cfg, newsModes: { codex: "hide" } }, dir)
+    expect(await render("working")).toBe("null")
+    await saveConfig(cfg, dir)
+    expect(await render("working")).toContain("Story 2")
+    expect(await render("waiting")).toBe("null")
+  } finally {
+    child.stdin.end()
+    await stopDaemon(dir)
+    await rm(dir, { recursive: true, force: true })
+  }
+})
 
 it("Codex discovers the footer, shows the shared story during work and clears it while waiting", async () => {
   const pkg = join(import.meta.dirname, "../packages/waitfeed")
