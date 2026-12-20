@@ -1,0 +1,46 @@
+generator client {
+  provider            = "prisma-client"
+  output              = "../generated/prisma"
+  importFileExtension = "ts"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Article {
+  id             Int             @id @default(autoincrement())
+  articleKey     String          @unique @map("article_key")
+  url            String
+  headline       String
+  description    String?
+  publishedAt    DateTime?       @map("published_at") @db.Timestamptz(3)
+  firstFetchedAt DateTime        @default(now()) @map("first_fetched_at") @db.Timestamptz(3)
+  sources        ArticleSource[]
+
+  @@index([publishedAt])
+  @@map("articles")
+}
+
+model ArticleSource {
+  articleId    Int     @map("article_id")
+  providerId   String  @map("provider_id")
+  sourceItemId String  @map("source_item_id")
+  score        Int?
+  article      Article @relation(fields: [articleId], references: [id], onDelete: Cascade)
+
+  @@id([articleId, providerId])
+  @@index([providerId, sourceItemId])
+  @@map("article_sources")
+}
+
+model ProviderState {
+  providerId    String    @id @map("provider_id")
+  lastSuccessAt DateTime? @map("last_success_at") @db.Timestamptz(3)
+  nextFetchAt   DateTime? @map("next_fetch_at") @db.Timestamptz(3)
+  failures      Int       @default(0)
+  etag          String?
+  lastModified  String?   @map("last_modified")
+
+  @@map("provider_state")
+}

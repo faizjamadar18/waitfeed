@@ -7,6 +7,7 @@ build/
 .next/
 out/
 *.tsbuildinfo
+/backend/generated/prisma/
 
 # Test & tooling output
 coverage/
@@ -43,3 +44,4 @@ scratch/
 /build.md
 launch-video.md
 launch video.md
+.neon

@@ -1,0 +1,40 @@
+{
+  "name": "waitfeed-backend",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
+  "overrides": {
+    "@prisma/config": {
+      "effect": "3.22.1"
+    }
+  },
+  "scripts": {
+    "start": "node server.ts",
+    "start:neon": "node --env-file=../.env.local server.ts",
+    "collect": "node collect.ts",
+    "compare": "node compare.ts",
+    "test": "node --test test/health.ts test/collect.ts test/description.ts test/ranking.ts test/redis.ts test/shared.ts test/device-id.ts test/feed-request.ts test/feed-api.ts",
+    "test:db": "node --test test/storage.ts test/candidates.ts",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate deploy",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "express": "5.3.0",
+    "ipaddr.js": "2.5.0"
+  },
+  "devDependencies": {
+    "@types/express": "5.0.6",
+    "@types/node": "26.6.12",
+    "prisma": "7.10.1",
+    "typescript": "5.9.3"
+  },
+  "allowScripts": {
+    "prisma@7.10.1": true,
+    "@prisma/engines@7.10.1": true
+  }
+}
