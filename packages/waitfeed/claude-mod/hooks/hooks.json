@@ -1,4 +1,4 @@
 {
-  "description": "The WaitFeed hooks module: the /feed pane and the above-prompt ticker card",
+  "description": "WaitFeed adds the /feed reader and a news ticker below the Claude Code prompt.",
   "modules": ["./register.js"]
 }

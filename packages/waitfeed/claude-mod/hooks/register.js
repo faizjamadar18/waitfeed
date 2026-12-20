@@ -1,28 +1,8 @@
 // WaitFeed — Claude Code mod: news while your agent works.
 //
-// While Claude executes, the band above the prompt shows the same rotating
-// news card the other hosts render. Type /feed and the reader pane opens:
-// press a headline and the link opens in your browser.
-// Press ctrl+n (bound by `waitfeed init` to this mod's own
-// /waitfeed command) to hide the card, and press it again to bring it back:
-// the mod owns the toggle, so it always reverses — the host's own ctrl+x
-// ctrl+a is a separate switch that collapses the whole band. Everything
-// renders from the daemon's current card and shared cache —
-// this mod never fetches. Strictly observational: it draws, and it never
-// touches prompts, tools, or Claude's behavior.
-//
-// Written to the mods docs (code.claude.com/docs/en/plugins/mods, fetched
-// 2026-10-29) and the build's own type declarations (the copy Claude Code
-// writes at install, checked 2026-11-12 against v2.1.322): every event name
-// is a string literal, every `$` call is written in full and `$` only reaches
-// the top-level functions of this file, and there are NO inbound module paths
-// — a hooks module has no Node.js APIs, so files, env, processes and timers
-// all go through the mods API ($.fs, $.env, $.process, $.clock) and drawing
-// goes through $.ui.
-//
-// Needs Claude Code v2.1.295+ (rows of buttons with children) and v2.1.290+
-// for the AbovePrompt band. Verified live on 2.1.311; see the companion
-// README and the tests in the repo.
+// Claude Code 2.1.353 exposes the terminal StatusLine below the prompt.
+// The mod observes isWorking, draws the daemon's current story and keeps
+// Ctrl+N and /feed in Chat. Files, processes and timers use the mods API.
 //
 // The pane is a sticky-cursor list, built on the mods events the build's
 // type declarations (claude-code.d.ts, the 2.1.277 copy on GitHub) name:
@@ -58,7 +38,7 @@ let nextCheck = 0
 // order, refilled at every render of our pane.
 let ringKey = 'up-0'
 let rowKeys = []
-// The band card's own show/hide, flipped by ctrl+n through /waitfeed. It lives
+// The footer card's own show/hide, flipped by ctrl+n through /waitfeed. It lives
 // in this session only; the shared `newsMode` switch still works from any host.
 let cardHidden = false
 
@@ -91,12 +71,12 @@ function metaOf(it) {
 }
 
 /** Only a completed ticker display places a story in SEEN. */
-function groupItems(items) {
+function groupItems(items, playing) {
   const seenPile = []
   const upcoming = []
   for (const it of items) {
     const key = itemKeyOf(it)
-    if (current && key === itemKeyOf(current)) continue
+    if (playing && key === itemKeyOf(playing)) continue
     const at = seen[key] || 0
     if (at > 0) seenPile.push({ it, at })
     else upcoming.push(it)
@@ -181,21 +161,14 @@ async function report($, state) {
   }
 }
 
-/** Open the link in the user's browser. Argument list, no shell — the way
- * $.process.run works: it rejects when a program cannot start, so each
- * path falls back to the next. Windows leads with rundll32: one program
- * whose arguments pass verbatim (no shell, no empty console title), so
- * FileProtocolHandler hands the URL straight to the browser association.
- * `start` needs an empty console title as its first argument, which the
- * arg-list run has been seen to mangle — it stays as the fallback. */
+/** Give the browser one complete URL, including query parameters. Keep
+ * shell metacharacters out of command interpreters even on launch failure. */
 async function openLink($, url) {
+  if (!/^https?:\/\//i.test(url)) throw new Error('Invalid story link')
   const os = await $.env.get('OS')
   if (os === 'Windows_NT') {
-    try {
-      await $.process.run(['rundll32', 'url.dll,FileProtocolHandler', url])
-    } catch {
-      await $.process.run(['cmd', '/c', 'start', '', url])
-    }
+    const result = await $.process.run(['rundll32', 'url.dll,FileProtocolHandler', url])
+    if (result.exitCode !== 0) throw new Error('Browser launch failed')
     return
   }
   try {
@@ -205,38 +178,21 @@ async function openLink($, url) {
   }
 }
 
-// --- The band card (the ticker above the prompt) ---------------------------
-//
-// The same rotating card the other hosts draw, now in Claude Code's band
-// instead of the status line: the channel-colored badge, the clean headline,
-// the muted score/age meta, the muted description, and the origin link. It
-// renders the shared card without a fetch and rides the host's
-// own busy truth (`e.props.isWorking`) instead of the old activity ledger.
-// The shared `newsMode` switch can still silence it mid-run.
-
-/** The ticker bar every host draws before the badge. */
+// Claude maps OpenCode's #7d8590 to cyan (ANSI 109) in 256-color terminals.
+// Keep the same brightness with a neutral gray that survives that conversion.
 const BAR = '▍'
-/** How many rows the description may take — the other hosts' cap. */
-const DESC_MAX_ROWS = 3
-/** The origin row's marker — the other hosts print `> label`. */
-const LINK_MARKER = '> '
-
-/** Per-channel badge hues — the exact hexes the OpenCode news panel uses
- * (core/agy.ts mirrors these as xterm-256). An unmapped source falls back to
- * the muted gray those panels also use (dimColor). Claude Code's band takes a
- * raw color (a name or hex) for `Text.color`, so the hexes ride through. */
+const MUTED = '#858585'
 const CHANNEL_COLOR = {
   HN: '#ff6600', // HN orange
   GH: '#3fb950', // GitHub green
   DEV: '#8a63f4', // Dev.to violet
   REDDIT: '#e36ba0', // Reddit pink
   'R/PROG': '#e36ba0', // Reddit channel alias
-  RSS: '#d29922', // RSS amber
+  TechCrunch: '#2DD4BF',
+  'The Verge': '#FACC15',
 }
 
-/** Which channel a stored source belongs to — the shared reader/channel
- * rule (core/config.ts channelForSource). Undefined for the always-on RSS
- * pseudo-channel and anything unknown. */
+/** Mirrors channelForSource in core/config.ts. */
 function channelKeyOf(source) {
   if (source === 'HN') return 'hn'
   if (source === 'DEV') return 'devto'
@@ -245,15 +201,19 @@ function channelKeyOf(source) {
   return undefined
 }
 
-/** Channels the user switched off vanish, RSS always shows — the same filter
- * every host applies (core/agy.ts agyVisibleItems). */
-function visibleItems(items, cfg) {
-  if (!cfg || !cfg.sources || typeof cfg.sources !== 'object') return items
-  return items.filter((it) => {
-    if (it.source === 'RSS') return true
-    const key = channelKeyOf(it.source)
-    return key !== undefined && cfg.sources[key] === true
-  })
+/** The mod cannot import core/ticker.ts. Apply its source rule in both views. */
+function visibleStory(it) {
+  if (!it) return undefined
+  const choices = newsConfig?.sources
+  const enabled = (entry) => {
+    if (entry.source === 'TechCrunch') return newsConfig?.backend === true && choices?.techcrunch === true
+    if (entry.source === 'The Verge') return newsConfig?.backend === true && choices?.theverge === true
+    const key = channelKeyOf(entry.source)
+    return key !== undefined && choices?.[key] !== false
+  }
+  const match = Array.isArray(it.sources) && it.sources.find(enabled)
+  if (match) return { ...it, ...match, score: match.score }
+  return enabled(it) ? it : undefined
 }
 
 /** The effective newsMode for this host (core/config.ts getHostNewsMode): the
@@ -287,29 +247,31 @@ function tickerMeta(it) {
   return bits.join(' · ')
 }
 
-/** The link label — host + path, scheme dropped (the full URL stays the open
- * target; only the drawn text shortens). */
+/** Match Codex's compact link label without changing its click target. */
 function linkTextOf(url) {
+  let label = url.replace(/^https?:\/\//i, '').split('#')[0]
   try {
     const u = new URL(url)
-    return u.host + (u.pathname === '/' ? '' : u.pathname) + u.search
+    label = u.host + (u.pathname === '/' ? '' : u.pathname) + u.search
+    const parts = u.pathname.split('/').filter(Boolean)
+    if (label.length > 48 && parts.length > 1) label = u.host + '/…/' + parts[parts.length - 1] + u.search
   } catch {
-    return url
+    // The terminal can still show a plain label.
   }
+  return label.length > 48 ? label.slice(0, 47) + '…' : label
 }
 
-/** The description, bounded to the other hosts' three rows: the stored text
- * is collapsed to prose and cut at a word boundary with an ellipsis — the
- * view shrinks, the stored data never does. */
-function descTextOf(it, bodyColumns) {
-  const raw = typeof it.context === 'string' ? it.context.replace(/\s+/g, ' ').trim() : ''
-  if (!raw) return ''
-  const columns = typeof bodyColumns === 'number' && bodyColumns > 0 ? bodyColumns : 80
-  const budget = Math.max(40, Math.floor(columns) * DESC_MAX_ROWS)
-  if (raw.length <= budget) return raw
-  const cut = raw.slice(0, budget)
-  const at = cut.lastIndexOf(' ')
-  return (at > 0 ? cut.slice(0, at) : cut) + '...'
+function cleanText(value) {
+  return String(value || '').replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim().slice(0, 1000)
+}
+
+function descriptionOf(title, context) {
+  const text = cleanText(context)
+  const normalize = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+  const heading = normalize(title)
+  const desc = normalize(text)
+  if (heading && (heading === desc || (heading.length >= 12 && desc.startsWith(heading + ' ')))) return ''
+  return text
 }
 
 export function register(on) {
@@ -389,81 +351,62 @@ export function register(on) {
   })
 
   // Runs when you press ctrl+n (the /waitfeed command): flip the card's own
-  // show/hide and redraw the band. Nothing prints, no file changes — the same
+  // show/hide and redraw the footer. Nothing prints, no file changes — the same
   // instant, reversible toggle OpenCode's ctrl+o gives, on the one key.
   on('command.run', { command: 'waitfeed' }, async ($) => {
     cardHidden = !cardHidden
+    if (cardHidden) active = false
     $.ui.invalidate('ui.render')
     return {}
   })
 
-  // The band above the prompt: the rotating news card, while the agent works.
-  // Claude Code fires `ui.render` for the band on every redraw and on our own
-  // `$.ui.invalidate` (a shared card update, or ctrl+n). Four switches can take
-  // the card and we pass on each: the engine's own survey (`hasSurvey`), a
-  // band the person collapsed (`isCollapsed` — the host's ctrl+x ctrl+a, which
-  // a mod can neither read nor undo), our own ctrl+n toggle (`cardHidden`),
-  // and the shared `newsMode === 'hide'`. Otherwise the card rides the model
-  // turn itself (`isWorking`), never the old activity ledger.
-  //
-  // The band's frame is the engine's, not ours: it draws its `[-]` collapse
-  // affordance at the right end of the first row and reserves five columns for
-  // it (`e.props.bodyColumns` is already net of those), and it owns the one
-  // blank row between the band and the prompt border. A mod can neither hide
-  // that mark nor pad that row away. The card therefore spends its one row of
-  // its own ABOVE the headline: with the transcript's last line right on top
-  // of it, a flush card reads as part of the agent's output. Nothing goes
-  // below — that would stack a second gap under the prompt's own.
-  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    active = !!e.props.isWorking
-    if (e.props.hasSurvey || e.props.isCollapsed) return next(e)
-    if (cardHidden) return next(e)
-    if (!e.props.isWorking) return next(e)
-    // Join the shared sequence before painting. Never flash the first
-    // cached story while waiting for the first reply from the daemon.
-    if (!reported || (!current && inFlight)) return next(e)
-    if (newsModeOf(newsConfig) === 'hide') return next(e)
-    if (current === null) return next(e)
+  // Claude's native footer sits below the prompt. The Chat command owns
+  // Ctrl+N, so drawing this card never changes focus or handles keystrokes.
+  on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
+    const existing = e.props.text
+    const rows = e.props.maxRows - (existing ? existing.split('\n').length : 0)
+    active = !!e.props.isWorking && !cardHidden && rows > 0
+    if (!active || !reported || (!current && inFlight)) return next(e)
+    if (newsModeOf(newsConfig) === 'hide' || current === null) return next(e)
     const it = current
-      ? visibleItems([current], newsConfig)[0]
-      : visibleItems(cacheItems, newsConfig).find(item => !seen[itemKeyOf(item)])
+      ? visibleStory(current)
+      : cacheItems.map(visibleStory).find(item => item && !seen[itemKeyOf(item)])
     if (!it) return next(e)
 
     const { Box, Text, Link } = $.ui.resolve(e)
-    const hue = CHANNEL_COLOR[it.source]
-    const badge = BAR + ' [' + (it.source || 'RSS') + '] '
-    const title = String(it.title || it.id || '').replace(/\s+/g, ' ').trim()
+    const title = cleanText(it.title || it.id)
+    const badge = BAR + ' [' + it.source + '] '
     const meta = tickerMeta(it)
-    // ONE wrapping paragraph — badge (channel hue), clean title, muted meta —
-    // so a long headline wraps instead of truncating, exactly like the card
-    // the other hosts draw. The meta rides inline here; the band wraps, so
-    // there is no right edge to justify against.
-    const children = [
-      Text({
-        children: [
-          Text(hue ? { children: [badge], color: hue } : { children: [badge] }),
-          Text({ children: [title] }),
-          Text({ children: meta ? '  ' + meta : '', dimColor: true }),
-        ],
-      }),
-    ]
-    const desc = descTextOf(it, e.props.bodyColumns)
-    if (desc) children.push(Text({ children: [desc], dimColor: true }))
+    const showMeta = meta && e.props.columns >= meta.length + 24
     const url = typeof it.url === 'string' ? it.url.trim() : ''
-    if (url) {
-      // A real terminal hyperlink, not a Button: a band Button only fires its
-      // onPress while the band holds keyboard focus (or with a hotkey/action
-      // binding), so a click fell through to the terminal and it read the bare
-      // "www." label as a file path instead of opening the browser. Link draws
-      // the label as an OSC 8 hyperlink the terminal opens, and keeps the
-      // origin row to one clean line. (The reader pane keeps its own Button +
-      // openLink path, so openLink stays in use.)
-      children.push(Link({ href: url, label: LINK_MARKER + linkTextOf(url) }))
+    const link = rows >= 2 && /^https?:\/\//i.test(url) && url.length <= 2048
+    const desc = rows > (link ? 2 : 1) ? descriptionOf(title, it.context) : ''
+    // Reserve the link and at least one description row. A short headline
+    // leaves up to three rows for the description in Claude's five-row footer.
+    const bodyRows = rows - (link ? 1 : 0)
+    const titleWidth = Math.max(1, e.props.columns - (showMeta ? meta.length + 1 : 0))
+    const titleRows = Math.min(bodyRows - (desc ? 1 : 0), Math.ceil((badge.length + title.length) / titleWidth))
+    const heading = Text({
+      maxLines: titleRows,
+      children: [
+        Text({ color: CHANNEL_COLOR[it.source] || MUTED, children: [badge] }),
+        Text({ children: [title] }),
+      ],
+    })
+    const line = [heading]
+    if (showMeta) {
+      line.push(Text({ color: MUTED, maxLines: 1, children: [meta] }))
     }
-    // Exactly one row above the headline is our whole spacing: breathing room
-    // between the agent's last line and the card. Below the card the prompt
-    // keeps its own margin (host-owned), so no bottom margin, padding, or gap.
-    return Box({ flexDirection: 'column', marginTop: 1, children })
+    const children = [Box({ flexDirection: 'row', justifyContent: 'space-between', columnGap: 1, children: line })]
+    if (desc) children.push(Text({ color: MUTED, maxLines: bodyRows - titleRows, children: ['   ' + desc] }))
+    if (link) {
+      children.push(Text({
+        color: MUTED, maxLines: 1,
+        children: ['   > ', Link({ href: url, label: linkTextOf(url) })],
+      }))
+    }
+    if (existing) children.push(await next(e))
+    return Box({ flexDirection: 'column', width: e.props.columns, children })
   })
 
   // The pane: one pressable row per headline, its description under it.
@@ -474,7 +417,8 @@ export function register(on) {
     // The cursor list's draw order refills at every render of THIS pane;
     // renders of other panes never reach past the guard above.
     rowKeys = []
-    const groups = groupItems(cacheItems)
+    const playing = visibleStory(current)
+    const groups = groupItems(cacheItems.map(visibleStory).filter(Boolean), playing)
     // The hint bar leads the pane: the keys that work here, in one line.
     const children = [
       Text({
@@ -487,10 +431,10 @@ export function register(on) {
       }),
       Text({ children: [' '] }),
     ]
-    if (!current && cacheItems.length === 0) {
+    if (!playing && !groups.seen.length && !groups.upcoming.length) {
       children.push(
         Text({
-          children: ['The shared cache has no news yet — the next fetch cycle fills this pane.'],
+          children: ['No stories available. Run npx waitfeed init to choose news sources.'],
           dimColor: true,
         }),
       )
@@ -508,7 +452,7 @@ export function register(on) {
         rowKeys.push(tag + '-' + i)
         const upcoming = !seen[itemKeyOf(it)]
         const rowChildren = [
-          Text({ children: ['[' + (it.source || 'RSS') + ']'], dimColor: true }),
+          Text({ children: ['[' + it.source + ']'], dimColor: true }),
           Text({ children: [' ' + (it.title || it.id)], bold: upcoming }),
         ]
         const meta = metaOf(it)
@@ -534,10 +478,10 @@ export function register(on) {
       return out
     }
 
-    if (current) {
+    if (playing) {
       children.push(
         Text({ children: ['NOW PLAYING'], bold: true }),
-        ...rows([current], 'now', !groups.upcoming.length),
+        ...rows([playing], 'now', !groups.upcoming.length),
         Text({ children: [' '] }),
       )
     }

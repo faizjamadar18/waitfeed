@@ -9,7 +9,7 @@
 //      (`node scheduler.mjs --cycle`) without dynamic require errors.
 //
 // The news card itself no longer has a statusline bundle: it rides the mod's
-// AbovePrompt band and reads the host's own `isWorking` (see
+// StatusLine footer and reads the host's own `isWorking` (see
 // tests/claude-mod.test.ts). The only Node artifact left is the data cycle.
 import { describe, expect, it } from "vitest"
 import { existsSync } from "node:fs"

@@ -1,8 +1,7 @@
-# WaitFeed — Claude Code Mod (the `/feed` pane + prompt-band ticker)
+# WaitFeed — Claude Code footer and reader
 
-> While your Claude Code agent works: the rotating news card in the band
-> above the prompt; `/feed` opens a pane of pressable headlines — a press
-> opens the link. Keyless, local, observational.
+The ticker appears below the prompt while Claude works. Press `Ctrl+N` in
+chat to hide or restore it. Use `/feed` to browse stories.
 
 This directory is a Claude Code **mod**: a plugin whose hooks module draws
 in the interface. `npx waitfeed init` stages it into
@@ -14,39 +13,22 @@ survive.
 
 ## What it draws
 
-| Render site | What |
-| --- | --- |
-| `AbovePrompt` band | The dwell-correct rotating card — badge, headline, `▲ score · age`, description — **only while the agent executes** (`e.props.isWorking`), unless the user's shared `newsMode` hides it. Idle it draws nothing (`next(e)`) — the shared quiet-at-idle rule; `hide` keeps the card off even mid-run, and nothing pins it on at idle. |
-| `/feed` pane | Opened by the `feed` command (`immediate: true` lets it open mid-turn; `focus: true` + `closeOnEscape: true`). A dim hint bar leads it — `↑/↓ move · Enter open · Esc close` — and it opens with the **first UPCOMING row focused** (the docs' focus prop, falls back to NOW PLAYING when no stories are upcoming; the VS Code extension draws as without). One **single line per headline** (`[src] Title · ▲ score · 2h` — the description stays in the cache); `NOW PLAYING, then UPCOMING — new to you` then `SEEN — already brought to you`. Pressing a row opens the link: Windows via `rundll32 url.dll,FileProtocolHandler` (single program, args verbatim) with `start /c` as the fallback; macOS `open` → Linux `xdg-open`. |
+Claude Code's native `StatusLine` hook draws the ticker below the input
+and above the hint line. The terminal allows up to five rows, with less
+room on smaller screens. The card shows the source, headline, score and
+age when available, description and link. It disappears at idle.
+WaitFeed doesn't install a `statusLine` shell command.
 
-Both sites render FROM the shared data; nothing here fetches.
+The `/feed` reader opens even while Claude works. It focuses the first
+upcoming story, or the current story if none are queued. Both views
+use the same local feed.
 
 ## Show / hide on demand
 
-Two independent switches:
-
-- **`Ctrl+N`** (bound by `npx waitfeed init` to the mod's `/waitfeed` command,
-  `command:waitfeed`) toggles just the card — instantly and with no file write.
-  The host default `Ctrl+X Ctrl+A` collapses the whole band separately. A key
-  the user already bound to something else is never taken.
-- **The `[-]` at the band's right end is Claude Code's own**, not the card's:
-  while the band is expanded the engine draws it on the first row (and reserves
-  five columns at the right — `bodyColumns` arrives already net of them); in
-  fullscreen rendering the user clicks it to collapse the band. No mod can draw
-  over it, move it, or hide it. The one blank row **above** the card is the
-  card's own breathing room — the transcript's last line would otherwise sit
-  right on the headline and read as part of the agent's output. The one blank
-  row **below** the card is the prompt's own margin, present with the card
-  hidden too, and not mod-owned. `Ctrl+N` / `Ctrl+X Ctrl+A` are the switches
-  that actually take the card off screen.
-- The visibility mode in `~/.config/waitfeed/config.json` — `newsMode`, or
-  this host's `newsModes.claude` override — is the same switch the shell
-  commands write. It flips the card off (`hide`) or back to normal (`auto`,
-  which shows it only while the agent works). From a shell,
-  `npx waitfeed hide` / `show` / `toggle` (add `claude` to touch only this
-  host) writes that field. The write is a read-modify-write of the one
-  field, so channel/dwell settings survive and a concurrent host write loses
-  at most it. Nothing renders at idle — the band is Claude's own.
+- `Ctrl+N` runs `/waitfeed` and changes only the current session. Setup
+  keeps any existing shortcut you assigned to that key.
+- `npx waitfeed hide claude` hides the ticker across Claude Code sessions.
+  Run `npx waitfeed show claude` to restore it during work.
 
 ## The sticky-cursor pane (how the keys behave)
 
@@ -94,9 +76,8 @@ window") and re-expressed as cursor moves.
 
 ## Version gate
 
-Needs Claude Code **v2.1.295 or later** (rows of buttons with children).
-Verified 2026-10-29 on 2.1.311 against the mods docs fetched the same day
-(`create.md`, `interface.md`, `api.md`, `reference.md`). The hooks module
+The terminal must support the `StatusLine` render hook. This hook was
+verified in Claude Code **2.1.353**. The hooks module
 obeys every static-analysis rule: string-literal event names, `$` calls in
 full, `$` passed only to top-level functions of the same file, and no
 module paths at all — file/env/process/clock access goes through the mods

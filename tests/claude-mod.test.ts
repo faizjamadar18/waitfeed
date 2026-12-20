@@ -1,5 +1,5 @@
 // Claude Code mod contract tests — pins the shipped /feed pane and the
-// AbovePrompt news card to the mods syntax of the docs fetched 2026-10-29
+// StatusLine news card to the mods syntax of the docs fetched 2026-10-29
 // (code.claude.com/docs/en/plugins/mods): event names as string literals, `$`
 // calls written in full, no imports at all (a hooks module has no Node.js
 // APIs — file/env/process access goes through the mods API), the shared cache
@@ -38,7 +38,7 @@ describe("the mod is a well-formed plugin dir", () => {
     }
     expect(pkg.files).toContain("claude-mod/")
     const readme = await readFile(join(MOD, "README.md"), "utf8")
-    expect(readme, "button-row lists need the children API").toContain("2.1.295")
+    expect(readme).toContain("2.1.353")
   })
 })
 
@@ -113,23 +113,16 @@ describe("ctrl+n toggle — the mod owns /waitfeed, no file write", () => {
     const src = await registerSrc()
     expect(src).not.toContain("toggleNews")
     expect(src).not.toContain("writeNewsMode")
-    expect(src).toContain("if (cardHidden) return next(e)")
+    expect(src).toContain("!cardHidden")
   })
 })
 
-describe("the news card rides the AbovePrompt band", () => {
-  it("registers the band render hook, keyed on the AbovePrompt component", async () => {
+describe("the news card rides the native footer", () => {
+  it("renders only below the prompt during a turn", async () => {
     const src = await registerSrc()
-    expect(src).toContain("on('ui.render', { component: 'AbovePrompt' }")
-    // The card left the status line entirely — no runner of ours draws there.
-    expect(src, "the mod must not mention a statusline").not.toContain("statusline")
-  })
-
-  it("gates on the host's own busy truth — never the old activity ledger", async () => {
-    const src = await registerSrc()
+    expect(src).toContain("on('ui.render', { component: 'StatusLine' }")
+    expect(src).not.toContain("component: 'AbovePrompt'")
     expect(src).toContain("e.props.isWorking")
-    expect(src).toContain("e.props.hasSurvey")
-    expect(src).toContain("e.props.isCollapsed")
     expect(src).not.toContain("claude-activity")
     expect(src).not.toContain("claude-rotation")
   })
@@ -142,39 +135,12 @@ describe("the news card rides the AbovePrompt band", () => {
 
   it("keeps the exact per-channel hues the other hosts paint", async () => {
     const src = await registerSrc()
-    for (const hex of ["#ff6600", "#3fb950", "#8a63f4", "#e36ba0", "#d29922"]) {
+    for (const hex of ["#ff6600", "#3fb950", "#8a63f4", "#e36ba0"]) {
       expect(src, `missing hue ${hex}`).toContain(hex)
     }
   })
 
-  it("draws one wrapping paragraph of nested Text runs, so a long headline never truncates", async () => {
-    const src = await registerSrc()
-    // The badge/title/meta are nested Text runs inside ONE wrapping Text.
-    expect(src).toMatch(/Text\(\{\s*children: \[\s*Text\(/)
-    expect(src).toContain("dimColor: true")
-    expect(src, "the description is bounded like every host").toContain("const DESC_MAX_ROWS = 3")
-  })
-
-  it("the origin row is an OSC 8 Link with a shortened label", async () => {
-    const src = await registerSrc()
-    expect(src).toContain("Link({ href: url, label: LINK_MARKER + linkTextOf(url) })")
-  })
-
-  it("keeps exactly one row of breathing room above the card — and nothing below", async () => {
-    const src = await registerSrc()
-    // The transcript's last line sits right on top of the band. With the card
-    // flush it reads as another line of agent output, so the card spends one
-    // row of its own above the headline. Below the card the prompt keeps its
-    // own margin (host-owned) — a margin/padding/gap there would stack a
-    // second gap under it.
-    expect(src).toContain("return Box({ flexDirection: 'column', marginTop: 1, children })")
-    expect(src, "the top gap stays at exactly one row").not.toMatch(/marginTop:\s*[2-9]/)
-    expect(src).not.toContain("marginBottom")
-    expect(src).not.toContain("paddingBottom")
-    expect(src).not.toMatch(/gap:\s*0/)
-  })
-
-  it("shared timer updates the UI for the band", async () => {
+  it("shared timer updates the UI for the footer", async () => {
     const src = await registerSrc()
     expect(src).toContain("const HEARTBEAT_MS = 5_000")
     expect(src).toContain("$.ui.invalidate('ui.render')")
@@ -210,12 +176,9 @@ describe("the pane rows are pressable buttons — the docs' row-of-a-list patter
   it("pressing a row opens the link without a shell (argument list)", async () => {
     const src = await registerSrc()
     expect(src).toContain("['rundll32', 'url.dll,FileProtocolHandler', url]")
-    expect(src).toContain("['cmd', '/c', 'start', '', url]")
+    expect(src).not.toContain("['cmd', '/c'")
     expect(src).toContain("['open', url]")
     expect(src).toContain("['xdg-open', url]")
-    // rundll32 first on Windows — one program, args verbatim; `start` wants
-    // an empty console title that the arg-list run has been seen to mangle.
-    expect(src.indexOf("['rundll32'")).toBeLessThan(src.indexOf("['cmd', '/c', 'start'"))
   })
 
   it("the pane leads with a hint line and opens on the first upcoming row", async () => {

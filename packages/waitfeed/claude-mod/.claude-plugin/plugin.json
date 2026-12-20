@@ -1,7 +1,7 @@
 {
   "name": "waitfeed",
   "version": "2.0.0",
-  "description": "News while Claude works: a rotating card above the prompt, and /feed opens the reader pane",
+  "description": "Show news below the prompt while Claude works. Press Ctrl+N to toggle the ticker or use /feed to open the reader.",
   "author": { "name": "faizjamadar18" },
   "homepage": "https://github.com/faizjamadar18/waitfeed#readme"
 }
