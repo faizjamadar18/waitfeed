@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { spawnSync } from "node:child_process"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { requestFeed, stopDaemon } from "../packages/waitfeed/core/daemon-client"
 import {
   detectOpenCode,
   detectAgy,
@@ -33,6 +34,43 @@ import {
 const PKG = join(import.meta.dirname, "..", "packages", "waitfeed")
 const BIN = join(PKG, "bin.mjs")
 
+it("fresh init stays offline and repeat setup retires an existing daemon even without custom feeds", { timeout: 20000 }, async () => {
+  const home = await mkdtemp(join(tmpdir(), "wf-setup-"))
+  const dir = join(home, ".config", "waitfeed")
+  const config = join(dir, "config.json")
+  const env = { ...process.env, USERPROFILE: home, HOME: home, CODEX_HOME: join(home, ".codex") }
+  const init = () => {
+    const result = spawnSync(process.execPath, [BIN, "init"], { env, encoding: "utf8" })
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stdout).not.toContain("setup skipped")
+    return result.stdout
+  }
+  try {
+    for (const path of [".config/opencode", ".gemini", ".claude", ".codex"]) {
+      await mkdir(join(home, path), { recursive: true })
+    }
+    expect(init()).not.toContain("TechCrunch")
+    const defaults = JSON.parse(await readFile(config, "utf8"))
+    expect(defaults.sources).toEqual({ hn: true, devto: true, github: true, reddit: true })
+    expect(existsSync(join(dir, "waitfeed.db"))).toBe(false)
+    const sources = { hn: false, devto: false, github: false, reddit: false }
+    await writeFile(config, JSON.stringify({ ...defaults, sources, backend: true }))
+    const client = { host: "codex", id: "fixture" } as const
+    const first = await requestFeed(dir, { ...client, state: "working" })
+    await setNewsMode("hide", dir, "claude")
+    expect((await requestFeed(dir, { ...client, state: "idle" })).pid).toBe(first.pid)
+    expect(init()).toContain("None (news off)")
+    expect(JSON.parse(await readFile(config, "utf8"))).toMatchObject({ sources, backend: true, newsModes: { claude: "hide" } })
+    await expect(requestFeed(dir, { ...client, state: "idle" })).rejects.toThrow()
+    expect(existsSync(join(dir, "device-id"))).toBe(false)
+    await writeFile(config, JSON.stringify({ ...defaults, backend: true, sources: { ...sources, techcrunch: true } }))
+    expect(init()).toContain("Active channels: TechCrunch")
+  } finally {
+    await stopDaemon(dir)
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
 it("init detects all four hosts and preserves local plugins and preferences on repeat setup", { timeout: 20000 }, async () => {
   const home = await mkdtemp(join(tmpdir(), "wf init "))
   const codex = join(home, "custom codex")
@@ -44,17 +82,30 @@ it("init detects all four hosts and preserves local plugins and preferences on r
       await mkdir(dir === codex ? dir : join(home, dir), { recursive: true })
     }
     await writeFile(opencode, local)
-    const prefs = { dwellSeconds: 35, newsModes: { codex: "hide" }, sources: { hn: false }, rssUrls: ["https://example.org/feed"] }
-    await writeFile(config, JSON.stringify(prefs))
+    const prefs = {
+      dwellSeconds: 35, newsModes: { codex: "hide" },
+      sources: { hn: false, devto: false, github: false, reddit: false },
+    }
+    const cache = join(home, ".config", "waitfeed", "cache.json")
+    const personal = { id: "old", title: "Private", url: "https://example.org/private", source: "RSS" }
+    await writeFile(config, JSON.stringify({ ...prefs, rssUrls: ["https://example.org/feed"] }))
+    await writeFile(cache, JSON.stringify({
+      items: [personal], fetchedAt: Date.now(), summaries: { [personal.url]: { text: "Private", at: 1 } },
+    }))
     const env = { ...process.env, USERPROFILE: home, HOME: home, CODEX_HOME: codex }
     for (let i = 0; i < 2; i++) {
       const result = spawnSync(process.execPath, [BIN, "init"], { env, encoding: "utf8" })
       expect(result.status, result.stderr).toBe(0)
       expect(result.stdout).toContain("Codex CLI ready")
       expect(result.stdout).not.toContain("setup skipped")
+      expect(result.stdout).not.toMatch(/RSS|example\.org\/feed|SWE-bench/i)
+      const saved = JSON.parse(await readFile(cache, "utf8"))
+      expect(saved.items).toEqual([])
+      expect(saved.summaries).toEqual({})
     }
     expect(await readFile(opencode, "utf8")).toBe(local)
     expect(JSON.parse(await readFile(config, "utf8"))).toMatchObject(prefs)
+    expect(JSON.parse(await readFile(config, "utf8"))).not.toHaveProperty("rssUrls")
     expect((await readFile(join(codex, "config.toml"), "utf8")).match(/\[mcp_servers\.waitfeed\]/g)).toHaveLength(1)
     expect(await readFile(join(home, ".claude/settings.json"), "utf8")).toContain('node \\"')
     expect(await readFile(join(home, ".gemini/antigravity-cli/settings.json"), "utf8")).toContain('node \\"')
@@ -162,23 +213,41 @@ describe("Config writers in isolated environments", () => {
     } finally { await rm(home, { recursive: true, force: true }) }
   })
 
+  it("preserves selected backend publishers when setup changes local channels", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "waitfeed-cfg-"))
+    try {
+      await writeFile(join(dir, "config.json"), JSON.stringify({
+        backend: true, sources: { hn: true, techcrunch: true, theverge: true, old: true },
+      }))
+      const saved = await saveWaitFeedUserConfig({ hn: false }, dir)
+      const data = JSON.parse(await readFile(saved, "utf8"))
+      expect(data.backend).toBe(true)
+      expect(data.sources).toEqual({ hn: false, techcrunch: true, theverge: true })
+      await saveWaitFeedUserConfig({ hn: false, techcrunch: false, theverge: false }, dir)
+      const off = JSON.parse(await readFile(saved, "utf8"))
+      expect(off.sources.techcrunch).toBeFalsy()
+      expect(off.sources.theverge).toBeFalsy()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it("saveWaitFeedUserConfig creates config.json with provided sources", async () => {
     const dir = await mkdtemp(join(tmpdir(), "waitfeed-cfg-"))
     try {
-      const saved = await saveWaitFeedUserConfig({ hn: true, devto: false }, ["https://news.ycombinator.com/rss"], dir)
+      const saved = await saveWaitFeedUserConfig({ hn: true, devto: false }, dir)
       expect(existsSync(saved)).toBe(true)
       const data = JSON.parse(await readFile(saved, "utf8")) as {
         setupDone: boolean
         sources: Record<string, boolean>
-        rssUrls: string[]
         dwellSeconds: number
         newsMode: string
       }
       expect(data.setupDone).toBe(true)
       expect(data.sources.hn).toBe(true)
       expect(data.sources.devto).toBe(false)
-      expect(data.rssUrls).toEqual(["https://news.ycombinator.com/rss"])
-      expect(data.dwellSeconds).toBe(20)
+      expect(data).not.toHaveProperty("rssUrls")
+      expect(data.dwellSeconds).toBe(12)
       expect(data.newsMode).toBe("auto")
     } finally {
       await rm(dir, { recursive: true, force: true })
@@ -444,21 +513,35 @@ describe("Claude Code ctrl+n keybinding wiring (merged, never clobbered)", () =>
 })
 
 describe("the shared show/hide switch (npx waitfeed show | hide | toggle)", () => {
-  it("setNewsMode preserves every other config key", async () => {
+  it("never resets existing source choices when a settings file cannot be parsed", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "wf-mode-unreadable-"))
+    try {
+      const path = join(dir, "config.json")
+      const partial = '{"sources":{"hn":false},'
+      await writeFile(path, partial)
+      await expect(toggleNewsMode(dir, "codex")).rejects.toThrow("File left unchanged")
+      expect(await readFile(path, "utf8")).toBe(partial)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("setNewsMode preserves other preferences and drops retired subscriptions", async () => {
     const dir = await mkdtemp(join(tmpdir(), "wf-mode-"))
     try {
-      await saveWaitFeedUserConfig({ hn: true, devto: false }, ["https://rss.test/x"], dir)
+      await writeFile(join(dir, "config.json"), JSON.stringify({
+        sources: { hn: true, devto: false }, rssUrls: ["https://example.org/private"],
+      }))
       const res = await setNewsMode("hide", dir)
       expect(res.mode).toBe("hide")
       const data = JSON.parse(await readFile(join(dir, "config.json"), "utf8")) as {
         newsMode: string
         sources: Record<string, boolean>
-        rssUrls: string[]
       }
       expect(data.newsMode).toBe("hide")
       expect(data.sources.hn).toBe(true)
       expect(data.sources.devto).toBe(false)
-      expect(data.rssUrls).toEqual(["https://rss.test/x"])
+      expect(data).not.toHaveProperty("rssUrls")
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -759,7 +842,7 @@ describe("Removal (full teardown)", () => {
   it("removeWaitFeedData deletes the shared data dir and is idempotent", async () => {
     const dir = await mkdtemp(join(tmpdir(), "wf-rm-data-"))
     try {
-      await saveWaitFeedUserConfig({ hn: true }, [], dir)
+      await saveWaitFeedUserConfig({ hn: true }, dir)
       expect(existsSync(join(dir, "config.json"))).toBe(true)
 
       const res = (await removeWaitFeedData(dir)) as { removed: boolean }
@@ -791,7 +874,7 @@ describe("Removal (full teardown)", () => {
   it("removes Codex with --keep-data without deleting shared preferences", async () => {
     const home = await mkdtemp(join(tmpdir(), "wf-keep-"))
     try {
-      const cfg = await saveWaitFeedUserConfig({ hn: true }, [], join(home, ".config", "waitfeed"))
+      const cfg = await saveWaitFeedUserConfig({ hn: true }, join(home, ".config", "waitfeed"))
       await registerCodex(join(home, ".codex"))
       expect(spawnRemove(home, "--keep-data").status).toBe(0)
       expect(existsSync(join(home, ".codex", "waitfeed"))).toBe(false)
@@ -803,7 +886,7 @@ describe("Removal (full teardown)", () => {
     const home = await mkdtemp(join(tmpdir(), "wf-roundtrip-"))
     try {
       const dataDir = join(home, ".config", "waitfeed")
-      await saveWaitFeedUserConfig({ hn: true, devto: true, github: true, reddit: true }, [], dataDir)
+      await saveWaitFeedUserConfig({ hn: true, devto: true, github: true, reddit: true }, dataDir)
       await registerOpenCodePlugin(join(home, ".config", "opencode"))
       await registerAgyPlugin(home)
       await registerClaudePlugin(home)
@@ -883,12 +966,13 @@ describe("Next steps box geometry", () => {
   it("stays scannable: one row per host, not a paragraph", () => {
     const text = renderNextSteps(allHosts).join("\n")
     expect(renderNextSteps(allHosts).length).toBeLessThanOrEqual(7)
-    // No extra label/version/link clutter; the switch rides the AGY row.
+    // Both status line hosts show the same switch.
     expect(text).not.toContain("Any shell")
     expect(text).not.toContain("Ctrl+Click")
     expect(text).not.toContain("2.1.295")
-    expect(text).toContain("agy · statusline · npx waitfeed show/hide/toggle")
-    expect(text).toContain("codex · /statusline")
+    expect(text).toContain("agy      · statusline · npx waitfeed show/hide/toggle")
+    expect(text).toContain("codex    · statusline · npx waitfeed show/hide/toggle")
+    expect(renderNextSteps({ codex: true }).join("\n").match(/npx waitfeed show\/hide\/toggle/g)).toHaveLength(1)
   })
 
   it("still points somewhere useful when no host is configured", () => {

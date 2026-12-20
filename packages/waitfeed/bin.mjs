@@ -9,8 +9,9 @@
 
 import { detectCodex, registerCodex, removeCodex } from "./codex/install.mjs"
 import { execFileSync, execSync } from "node:child_process"
+import { randomUUID } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
-import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises"
+import { copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import readline from "node:readline"
@@ -405,7 +406,7 @@ async function registerClaudePlugin(customHome) {
   await mkdir(distDir, { recursive: true })
 
   // 1. Stage shipped plugin assets into ~/.claude/waitfeed. The card lives in
-  // the mod's band now, so the only runner is the data-cycle scheduler.
+  // the mod's native footer, so the only runner is the data-cycle scheduler.
   const sourceClaudeDir = fileURLToPath(new URL("./claude", import.meta.url))
   const filesToStage = [
     { src: join(sourceClaudeDir, "dist", "scheduler.mjs"), dest: join(distDir, "scheduler.mjs") },
@@ -441,7 +442,7 @@ async function registerClaudePlugin(customHome) {
 
   // The card used to live in the status line, backed by a per-session activity
   // ledger, an instant-paint flip and an Esc-interrupt watcher — all of that
-  // is gone now (the band reads the host's own `isWorking`). A stale entry
+  // is gone now (the footer reads the host's own `isWorking`). A stale entry
   // would run a bundle that no longer ships, so init prunes our own leftovers
   // first: the statusLine whose command points into the staged dir, and every
   // hook group of ours that is not the data cycle. Foreign status lines and
@@ -498,7 +499,7 @@ async function registerClaudePlugin(customHome) {
   }
 
   // The ONLY WaitFeed hook: fetch → enrich → cache (headline mode) when a
-  // session starts. The card's busy/idle gating is the host's now — the band
+  // session starts. The card's busy/idle gating is the host's now — the footer
   // renders only while a model turn runs — so there is no ledger to write and
   // nothing to watch.
   const hadCycle =
@@ -535,7 +536,7 @@ async function registerClaudePlugin(customHome) {
 
   // Bind ctrl+n to the mod's own /waitfeed toggle — the instant, file-free
   // show/hide for the card. A key the user bound to something else is left
-  // alone (the host default ctrl+x ctrl+a still collapses the band either way).
+  // alone.
   try {
     await registerClaudeKeybindings(home)
   } catch {
@@ -697,40 +698,58 @@ async function removeClaudePlugin(customHome) {
   return { configured: true, path: settingsPath }
 }
 
-// The shared data dir — config, SQLite database, backups and display snapshots.
-async function removeWaitFeedData(customDir, keepData = false) {
-  const dir = customDir || join(homedir(), ".config", "waitfeed")
-  if (!existsSync(dir)) return { removed: false, dir }
+function runDataHelper(dir, command) {
   const helper = ["codex", "claude", "agy"]
     .map(host => fileURLToPath(new URL("./" + host + "/dist/scheduler.mjs", import.meta.url)))
     .find(path => existsSync(path))
   if (helper) {
-    try {
-      execFileSync(process.execPath, [helper, "--stop", "--data-dir", dir], { timeout: 2500, windowsHide: true })
-    } catch { /* Removal also works with an older or missing daemon. */ }
+    execFileSync(process.execPath, [helper, command, "--data-dir", dir], { timeout: 6000, windowsHide: true })
   }
+}
+
+// The shared data dir — config, SQLite database, backups and display snapshots.
+async function removeWaitFeedData(customDir, keepData = false) {
+  const dir = customDir || join(homedir(), ".config", "waitfeed")
+  if (!existsSync(dir)) return { removed: false, dir }
+  try {
+    runDataHelper(dir, "--stop")
+  } catch { /* Removal also works with an older or missing daemon. */ }
   if (keepData) return { removed: false, dir }
   await rm(dir, { recursive: true, force: true })
   return { removed: true, dir }
 }
 
 // --- WaitFeed Shared Config Utilities ---
-async function saveWaitFeedUserConfig(sources, rssUrls, customDir) {
-  const dir = customDir || join(homedir(), ".config", "waitfeed")
+async function writeUserSettings(dir, config) {
+  delete config.rssUrls
   await mkdir(dir, { recursive: true })
-  const configPath = join(dir, "config.json")
+  const path = join(dir, "config.json")
+  // The daemon falls back to all sources if it reads a partial file.
+  const temp = path + "." + randomUUID() + ".tmp"
+  try {
+    await writeFile(temp, JSON.stringify(config, null, 2) + "\n", { mode: 0o600, flag: "wx" })
+    await rename(temp, path)
+  } finally { await rm(temp, { force: true }) }
+  return path
+}
 
-  const config = {
-    dwellSeconds: 20,
-    newsMode: "auto",
-    ...await setupSettings(configPath),
-    setupDone: true,
-    sources,
-    rssUrls,
+async function saveWaitFeedUserConfig(sources, customDir) {
+  const dir = customDir || join(homedir(), ".config", "waitfeed")
+  const configPath = join(dir, "config.json")
+  const saved = await setupSettings(configPath)
+  // Keep publisher choices if this setup only lists local channels.
+  const publishers = {}
+  for (const { key } of BACKEND_CHANNELS) {
+    if (saved.sources?.[key] === true) publishers[key] = true
   }
 
-  await writeFile(configPath, JSON.stringify(config, null, 2) + "\n", "utf8")
-  return configPath
+  return writeUserSettings(dir, {
+    dwellSeconds: 12,
+    newsMode: "auto",
+    ...saved,
+    setupDone: true,
+    sources: { ...publishers, ...sources },
+  })
 }
 
 // --- Shared show/hide switch (npx waitfeed show | hide | toggle) ---
@@ -739,16 +758,7 @@ async function saveWaitFeedUserConfig(sources, rssUrls, customDir) {
 async function setNewsMode(mode, customDir, host) {
   const dir = customDir || join(homedir(), ".config", "waitfeed")
   const configPath = join(dir, "config.json")
-  let config = {}
-  if (existsSync(configPath)) {
-    try {
-      const clean = stripJsoncComments(await readFile(configPath, "utf8"))
-      const parsed = clean ? JSON.parse(clean) : null
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) config = parsed
-    } catch {
-      config = {}
-    }
-  }
+  const config = await setupSettings(configPath)
   if (!config.newsModes || typeof config.newsModes !== "object") {
     config.newsModes = {}
   }
@@ -761,28 +771,17 @@ async function setNewsMode(mode, customDir, host) {
     config.newsModes.agy = mode
     config.newsModes.codex = mode
   }
-  await mkdir(dir, { recursive: true })
-  await writeFile(configPath, JSON.stringify(config, null, 2) + "\n", "utf8")
+  const upgrading = Object.hasOwn(config, "rssUrls")
+  await writeUserSettings(dir, config)
+  if (upgrading) runDataHelper(dir, "--upgrade")
   return { configPath, mode, host }
 }
 
 async function toggleNewsMode(customDir, host) {
   const dir = customDir || join(homedir(), ".config", "waitfeed")
   const configPath = join(dir, "config.json")
-  let current = "auto"
-  if (existsSync(configPath)) {
-    try {
-      const clean = stripJsoncComments(await readFile(configPath, "utf8"))
-      const parsed = clean ? JSON.parse(clean) : null
-      if (host && parsed?.newsModes?.[host]) {
-        current = parsed.newsModes[host]
-      } else if (parsed && typeof parsed === "object") {
-        current = parsed.newsMode || "auto"
-      }
-    } catch {
-      current = "auto"
-    }
-  }
+  const config = await setupSettings(configPath)
+  const current = (host && config.newsModes?.[host]) || config.newsMode || "auto"
   // Flip what the host shows: the card-while-working (auto) → hide, and
   // hide → auto. Never "show": nothing may pin the card at idle.
   const next = current === "hide" ? "auto" : "hide"
@@ -920,27 +919,10 @@ const CHANNELS = [
   { key: "github", name: "GitHub Trending", desc: "Open source projects", enabled: true },
   { key: "reddit", name: "Reddit", desc: "r/programming discussions", enabled: true },
 ]
-
-async function promptRss() {
-  if (!isTTY) return []
-
-  const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stdout,
-  })
-
-  return new Promise((resolve) => {
-    rl.question(`  ${c.dim}>${c.reset} `, (answer) => {
-      rl.close()
-      const trimmed = answer.trim()
-      if (trimmed && (trimmed.startsWith("http://") || trimmed.startsWith("https://"))) {
-        resolve([trimmed])
-      } else {
-        resolve([])
-      }
-    })
-  })
-}
+const BACKEND_CHANNELS = [
+  { key: "techcrunch", name: "TechCrunch", desc: "Startups & funding", enabled: false },
+  { key: "theverge", name: "The Verge", desc: "Gadgets & tech culture", enabled: false },
+]
 
 // --- 3D ASCII Startup Banner ---
 const BANNER_LINES = [
@@ -1094,14 +1076,9 @@ function renderBanner(options = {}) {
 }
 
 // --- Next steps box ---
-// One inner width drives every line: labels form a two-column table (the
-// fastest way to scan "what do I type?") and copy wraps instead of spilling
-// past the right border. ASCII and `·` only inside the box — `—` is
-// ambiguous-width on CJK terminals and would shift the edge.
+// Align the four columns when they fit and wrap compactly in narrow terminals.
 function renderNextSteps(selected = {}, { columns = process.stdout.columns || 80 } = {}) {
-  // 64 keeps the longest row (AGY + the global switch) two columns clear of
-  // the right border; `columns - 6` keeps the whole box clear of the edge.
-  const inner = Math.max(24, Math.min(64, columns - 6))
+  const inner = Math.max(24, Math.min(70, columns - 6))
   const width = inner + 2 // "│" + inner + "│"
   const labelWidth = 11 // "Claude Code" / "Antigravity"
   const gutter = labelWidth + 3 // leading space + two-column gap
@@ -1110,35 +1087,32 @@ function renderNextSteps(selected = {}, { columns = process.stdout.columns || 80
   const title = "◇ Next steps "
   lines.push(`  ${c.cyan}${title}${"─".repeat(width - 1 - title.length)}┐${c.reset}`)
 
-  const cmd = (s) => `${c.white}${s}${c.reset}`
+  const white = isTTY ? "\x1B[97m" : ""
+  const gray = isTTY ? "\x1B[38;5;247m" : ""
+  const cmd = (s) => `${white}${s}${c.reset}`
+  const hint = (s) => `${gray}${s}${c.reset}`
   const dot = `${c.dim} · ${c.reset}`
   const row = (label, text) => {
-    const head = ` ${c.bold}${label}${c.reset}${" ".repeat(Math.max(0, labelWidth - label.length) + 2)}`
+    const head = ` ${c.bold}${white}${label}${c.reset}${" ".repeat(Math.max(0, labelWidth - label.length) + 2)}`
     const hang = " ".repeat(gutter)
-    wrapStyled(text, inner - gutter).forEach((part, index) => {
+    const parts = stripAnsi(text).length <= inner - gutter ? [text] : wrapStyled(text, inner - gutter)
+    parts.forEach((part, index) => {
       const pad = " ".repeat(Math.max(0, inner - gutter - stripAnsi(part).length))
       lines.push(`  ${c.dim}│${c.reset}${index === 0 ? head : hang}${part}${pad}${c.dim}│${c.reset}`)
     })
   }
 
-  if (selected.opencode) {
-    row("OpenCode", `${cmd("opencode")}${dot}${cmd("/feed")}${c.dim} · Ctrl+O toggles card${c.reset}`)
-  }
-  if (selected.claude) {
-    row("Claude Code", `${cmd("claude")}${dot}${cmd("/feed")}${c.dim} · Ctrl+N toggles card${c.reset}`)
-  }
-  if (selected.agy) {
-    row(
-      "Antigravity",
-      `${cmd("agy")}${dot}${c.dim}statusline${c.reset}${dot}${cmd("npx waitfeed show/hide/toggle")}`,
-    )
-  }
-  if (selected.codex) row("Codex CLI", cmd("codex") + dot + cmd("/statusline") + " · WaitFeed")
+  const host = (label, launch, feature, toggle) =>
+    row(label, cmd(launch.padEnd(8)) + dot + cmd(feature.padEnd(10)) + dot + hint(toggle))
+  const shellToggle = "npx waitfeed show/hide/toggle"
+  if (selected.opencode) host("OpenCode", "opencode", "/feed", "Ctrl+O toggles card")
+  if (selected.claude) host("Claude Code", "claude", "/feed", "Ctrl+N toggles card")
+  if (selected.agy) host("Antigravity", "agy", "statusline", shellToggle)
+  if (selected.codex) host("Codex CLI", "codex", "statusline", shellToggle)
   if (!selected.opencode && !selected.claude && !selected.agy && !selected.codex) {
     row("Setup", `${cmd("npx waitfeed init")}${c.dim} · re-run this wizard${c.reset}`)
-  } else if (!selected.agy) {
-    // The AGY row carries the switch; keep it discoverable without AGY too.
-    row("", cmd("npx waitfeed show/hide/toggle"))
+  } else if (!selected.agy && !selected.codex) {
+    row("", hint(shellToggle))
   }
 
   lines.push(`  ${c.cyan}└${"─".repeat(width - 2)}┘${c.reset}`)
@@ -1229,30 +1203,21 @@ async function runInit() {
 
   // 3. Interactive Channel Selection
   console.log(`  ${c.cyan}◇${c.reset} ${c.bold}Which news channels would you like in your rotation?${c.reset}`)
-  const saved = await setupSettings(join(homedir(), ".config", "waitfeed", "config.json"))
+  const dataDir = join(homedir(), ".config", "waitfeed")
+  const saved = await setupSettings(join(dataDir, "config.json"))
+  const channels = saved.backend === true ? [...CHANNELS, ...BACKEND_CHANNELS] : CHANNELS
   const sources = await promptMultiSelect({
     hint: "(Use ↑/↓ to navigate • Space to select/unselect • Enter to confirm)",
-    items: CHANNELS.map(item => ({ ...item, enabled: saved.sources?.[item.key] ?? item.enabled })),
+    items: channels.map(item => ({ ...item, enabled: saved.sources?.[item.key] ?? item.enabled })),
   })
-  const enabledChannelNames = CHANNELS.filter((ch) => sources[ch.key]).map((ch) => ch.name)
+  const enabledChannelNames = channels.filter((ch) => sources[ch.key]).map((ch) => ch.name)
   console.log(
-    `  ${c.green}◆${c.reset} Active channels: ${c.white}${enabledChannelNames.join(", ") || "None (RSS only)"}${c.reset}`
+    `  ${c.green}◆${c.reset} Active channels: ${c.white}${enabledChannelNames.join(", ") || "None (news off)"}${c.reset}`
   )
   console.log(`  ${c.dim}│${c.reset}`)
 
-  // 4. Optional Custom RSS Feed URL
-  console.log(`  ${c.cyan}◇${c.reset} ${c.bold}Add a custom RSS feed URL?${c.reset} ${c.dim}(press Enter to skip)${c.reset}`)
-  const added = await promptRss()
-  const rssUrls = [...new Set([...(Array.isArray(saved.rssUrls) ? saved.rssUrls : []), ...added])]
-  if (added.length > 0) {
-    console.log(`  ${c.green}◆${c.reset} Custom RSS added: ${c.white}${added[0]}${c.reset}`)
-  } else {
-    console.log(`  ${c.dim}◆ Custom RSS: skipped${c.reset}`)
-  }
-  console.log(`  ${c.dim}│${c.reset}`)
-
-  // 5. Save Shared User Preferences & Register Integrations
-  const configPath = await saveWaitFeedUserConfig(sources, rssUrls)
+  // 4. Save shared preferences and register integrations
+  const configPath = await saveWaitFeedUserConfig(sources)
   console.log(`  ${c.green}✓${c.reset} Preferences saved ${c.dim}·${c.reset} ${c.white}${configPath}${c.reset}`)
 
   const installers = { opencode: registerOpenCodePlugin, agy: registerAgyPlugin, claude: registerClaudePlugin, codex: registerCodex }
@@ -1273,20 +1238,25 @@ async function runInit() {
       console.log("  ◆ " + name + " setup skipped. " + error.message)
     }
   }
+  // Retire the old daemon only after staging its replacements. A fresh
+  // setup leaves SQLite creation and all downloads to the first host.
+  if (existsSync(join(dataDir, "waitfeed.db")) || existsSync(join(dataDir, "cache.json")) || Object.hasOwn(saved, "rssUrls")) {
+    runDataHelper(dataDir, "--upgrade")
+  }
   console.log(`  ${c.dim}│${c.reset}`)
 
-  // 6. Single Unified Live Card Preview
-  console.log(`  ${c.cyan}◇${c.reset} ${c.bold}Live preview (while your agent works):${c.reset}`)
-  console.log(`  ${c.dim}│${c.reset}`)
-  console.log(`  ${c.dim}│  ┌───────────────────────────────────────────────────────────────┐${c.reset}`)
-  console.log(`  ${c.dim}│  │${c.reset} ${c.orange}${c.bold}▍ [HN]${c.reset}  ${c.bold}${c.white}SWE-bench: Evaluating AI coding agents${c.reset}    ${c.orange}▲ 1.2k${c.reset}${c.dim} · 2h${c.reset} ${c.dim}│${c.reset}`)
-  console.log(`  ${c.dim}│  │${c.reset}    ${c.dim}Autonomous agents resolve real GitHub bugs and pass        │${c.reset}`)
-  console.log(`  ${c.dim}│  │${c.reset}    ${c.dim}full test suites without human intervention.               │${c.reset}`)
-  console.log(`  ${c.dim}│  │${c.reset}    ${c.dim}> ${c.cyan}swebench.com${c.reset}${c.dim}                                             │${c.reset}`)
-  console.log(`  ${c.dim}│  └───────────────────────────────────────────────────────────────┘${c.reset}`)
-  console.log(`  ${c.dim}│  ▸ Above the prompt in OpenCode / Claude Code · AGY / Codex status line${c.reset}`)
+  if (enabledChannelNames.length) {
+    console.log(`  ${c.cyan}◇${c.reset} ${c.bold}Live preview (while your agent works):${c.reset}`)
+    console.log(`  ${c.dim}│${c.reset}`)
+    console.log(`  ${c.dim}│  ┌───────────────────────────────────────────────────────────────┐${c.reset}`)
+    console.log(`  ${c.dim}│  │${c.reset} ${c.orange}${c.bold}▍ [HN]${c.reset}  ${c.bold}${c.white}SWE-bench: Evaluating AI coding agents${c.reset}    ${c.orange}▲ 1.2k${c.reset}${c.dim} · 2h${c.reset} ${c.dim}│${c.reset}`)
+    console.log(`  ${c.dim}│  │${c.reset}    ${c.dim}Autonomous agents resolve real GitHub bugs and pass        │${c.reset}`)
+    console.log(`  ${c.dim}│  │${c.reset}    ${c.dim}full test suites without human intervention.               │${c.reset}`)
+    console.log(`  ${c.dim}│  │${c.reset}    ${c.dim}> ${c.cyan}swebench.com${c.reset}${c.dim}                                             │${c.reset}`)
+    console.log(`  ${c.dim}│  └───────────────────────────────────────────────────────────────┘${c.reset}`)
+    console.log(`  ${c.dim}│  ▸ Above the prompt in OpenCode / Claude Code · AGY / Codex status line${c.reset}`)
+  }
 
-  // 7. Next steps: one scannable row per configured host, borders aligned.
   console.log()
   for (const line of renderNextSteps(selectedAgents)) console.log(line)
   console.log()
